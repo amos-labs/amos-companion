@@ -1,0 +1,15 @@
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+*.xcarchive/
+*.ipa
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+.env
+.env.*
+!.env.example

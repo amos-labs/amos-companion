@@ -1,0 +1,501 @@
+import SwiftUI
+import Observation
+import AVFoundation
+import OSLog
+import Security
+
+@MainActor @Observable
+final class CompanionModel {
+    enum Screen: Equatable { case signIn, companies, room }
+    var screen: Screen = .signIn
+    var email = ""
+    var password = ""
+    var selectedCompany = ""
+    var memberships: [CompanyMembership] = []
+    var session = SessionState()
+    var presentation = PresentationState()
+    var busy = false
+    var error: String?
+    var showDemoControls = false
+    var microphoneActive = false
+    var receivedEvents = 0
+    var sentSpans = 0
+    var inputLevel: Double = 0
+    var outputLevel: Double = 0
+    var voiceAvailable = true
+    var companies: [String] { memberships.map(\.tenantName) }
+    let api = PlatformClient.configured
+    private let auth: CompanyAuth
+    private let audio = RoomAudio()
+    private let playback: PlatformPCMPlayer
+    private let activity = MeetingLiveActivity()
+    private var identity: LoginResponse?
+    private var connection: CompanionConnection?
+    private var operation: Task<Void, Never>?
+    private var followUp: Task<Void, Never>?
+    private var commitTask: Task<Void, Never>?
+    private var approvalTimeout: Task<Void, Never>?
+    private var turnParts: [Int: TranscriptSpan] = [:]
+    private var turnID = UUID().uuidString
+    private var turnSource = "wake"
+    private var followUpSeconds = 8
+    private var deadline = Date.distantPast
+    private var committedThrough = -1
+    private var stableSpans: Set<String> = []
+    private var pendingDecision: String?
+    private var sessionEpoch = UUID()
+    private var thermalWarned = false
+    private var batteryWarned = false
+    private let warningVoice = AVSpeechSynthesizer()
+    private let logger = Logger(subsystem: "com.amoslabs.meetingcompanion", category: "session")
+
+    init() {
+        auth = CompanyAuth(api: api)
+        playback = PlatformPCMPlayer(engine: audio.engine)
+        SessionCommands.model = self
+        SessionCommands.startRouter.suspend()
+        CompanionConnection.removeAbandonedOutboxes()
+        audio.onLevel = { [weak self] in self?.inputLevel = $0 }
+        playback.onLevel = { [weak self] in self?.outputLevel = $0 }
+        audio.onTranscript = { [weak self] in self?.transcribed($0) }
+        audio.onVoiceActivity = { [weak self] in self?.voiceActivity($0) }
+        audio.onFailure = { [weak self] _ in self?.captureFailed() }
+        playback.onEvent = { [weak self] type, payload in self?.connection?.record(type, payload) }
+        playback.onStarted = { [weak self] in self?.session.dialogue = .speaking; self?.refreshActivity() }
+        playback.onFinished = { [weak self] audible in
+            guard let self else { return }
+            self.voiceAvailable = audible
+            if !audible {
+                self.error = "AMOS returned no audible reply. Ask the platform team to check the voice service."
+            }
+            self.openFollowUp(acknowledge: false)
+        }
+        playback.onInterrupted = { [weak self] _ in
+            self?.session.dialogue = .following; self?.refreshActivity()
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                SessionCommands.startRouter.connect { [weak self] in self?.startFromShortcut() }
+            }
+            do {
+                if let restored = try await auth.restore() {
+                    self.acceptIdentity(restored)
+                }
+            } catch {
+                if let failure = error as? APIError {
+                    self.logger.error("Keychain status \(failure.status, privacy: .public)")
+                    self.error = failure.status == Int(errSecInteractionNotAllowed)
+                        ? "Unlock this iPhone to restore your AMOS sign-in."
+                        : "AMOS could not open secure sign-in storage. Check the app’s signing and reinstall it."
+                } else { self.error = "AMOS could not restore your sign-in. Sign in again." }
+            }
+        }
+    }
+    private func startFromShortcut() {
+        guard identity != nil else {
+            screen = .signIn
+            if error == nil { error = "Sign in to AMOS, then run Start AMOS Meeting again." }
+            return
+        }
+        if session.locallyPaused { resume() }
+        else { start() }
+    }
+    private func acceptIdentity(_ login: LoginResponse) {
+        identity = login
+        memberships = login.tenants.filter(\.isActive)
+        selectedCompany = memberships.first(where: { $0.tenantID == login.tenantID })?.tenantName ?? login.tenantSlug
+        password = ""
+        screen = .room
+    }
+    func signIn() {
+        guard !busy else { return }
+        guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !password.isEmpty else {
+            error = "That email or password did not match."; return
+        }
+        busy = true; error = nil
+        operation = Task {
+            defer { busy = false }
+            do {
+                let result = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+                try Task.checkCancellation()
+                if result.tenants.filter(\.isActive).count > 1 {
+                    memberships = result.tenants.filter(\.isActive)
+                    screen = .companies
+                    // Password retained in memory only until the explicit tenant login finishes.
+                } else {
+                    try await auth.store(result); acceptIdentity(result)
+                }
+            } catch {
+                password = ""
+                self.error = (error as? APIError)?.loginSentence ?? "AMOS could not sign you in. Try again."
+            }
+        }
+    }
+    func selectCompany(_ membership: CompanyMembership) {
+        guard !busy else { return }
+        busy = true; error = nil
+        operation = Task {
+            defer { busy = false }
+            do {
+                let result = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                 password: password, tenantID: membership.tenantID)
+                try Task.checkCancellation()
+                try await auth.store(result); acceptIdentity(result)
+            } catch {
+                password = ""; screen = .signIn
+                self.error = (error as? APIError)?.loginSentence ?? "AMOS could not sign you in. Try again."
+            }
+        }
+    }
+    func signOut() {
+        end(reason: "sign_out")
+        operation?.cancel()
+        identity = nil; password = ""; email = ""; memberships = []; selectedCompany = ""
+        screen = .signIn
+        Task { await auth.clear() }
+    }
+    func start() {
+        guard !session.isOpen, let identity else { return }
+        sessionEpoch = UUID(); let epoch = sessionEpoch
+        session.prepare(); presentation.hide(); error = nil; thermalWarned = false; batteryWarned = false
+        playback.reset()
+        turnParts = [:]; stableSpans = []; committedThrough = -1; turnID = UUID().uuidString
+        receivedEvents = 0; sentSpans = 0; voiceAvailable = true
+        operation = Task {
+            do {
+                #if DEBUG
+                startupDiagnostic("AMOS start: preparing speech assets and audio")
+                #endif
+                try await audio.prepare()
+                #if DEBUG
+                startupDiagnostic("AMOS start: audio prepared")
+                #endif
+                try Task.checkCancellation()
+                let body = PlatformClient.SessionRequest(deviceModel: Self.machineID, osVersion: UIDevice.current.systemVersion,
+                    echoCancel: audio.echoCancelled, speechAsset: "installed", bouncer: "unavailable",
+                    appVersion: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? ""))")
+                let created: PlatformClient.SessionResponse
+                do { created = try await api.createSession(body, accessToken: auth.token()) }
+                catch let failure as APIError where failure.status == 401 {
+                    created = try await api.createSession(body, accessToken: auth.token(force: true))
+                }
+                try Task.checkCancellation()
+                guard epoch == sessionEpoch else { return }
+                #if DEBUG
+                startupDiagnostic("AMOS start: session created")
+                #endif
+                followUpSeconds = created.effectiveFollowUpSeconds
+                await audio.setTerms(created.terms ?? [])
+                let connection = try CompanionConnection(api: api, identity: identity, created: created,
+                    tokenProvider: { [auth] force in try await auth.token(force: force) })
+                self.connection = connection
+                connection.onEvent = { [weak self] event in
+                    guard let self, self.sessionEpoch == epoch else { return }; self.receive(event)
+                }
+                connection.onDisconnect = { [weak self] in
+                    guard let self, self.sessionEpoch == epoch else { return }
+                    self.playback.interrupt(reason: "gap"); self.session.disconnect(); self.presentation.hide(); self.refreshActivity()
+                }
+                connection.onFatal = { [weak self] error in
+                    guard let self, self.sessionEpoch == epoch else { return }; self.transportFailed(error)
+                }
+                connection.open(startPayload: ["follow_up_seconds": .number(Double(followUpSeconds)),
+                    "terms_applied": .bool(audio.termsApplied), "echo_cancel": .bool(audio.echoCancelled),
+                    "bouncer": .string("unavailable")])
+            } catch {
+                guard epoch == sessionEpoch else { return }
+                audio.stop(); microphoneActive = false; session.end()
+                self.error = (error as? RoomAudioError)?.errorDescription ?? "AMOS could not start this meeting. Try again."
+                if let error = error as? APIError, error.invalidatesLogin { signOut() }
+            }
+        }
+    }
+    func togglePause() {
+        if session.capture == .paused { resume() } else { pause(reason: "user") }
+    }
+    func pause(reason: String) {
+        guard session.isOpen else { return }
+        operation?.cancel()
+        playback.interrupt(reason: "stop_phrase"); warningVoice.stopSpeaking(at: .immediate)
+        audio.stop(); microphoneActive = false
+        followUp?.cancel(); commitTask?.cancel(); turnParts = [:]
+        session.pause()
+        connection?.record("session.pause", ["reason": .string(reason)])
+        UIApplication.shared.isIdleTimerDisabled = false
+        refreshActivity()
+    }
+    private func resume() {
+        guard !busy, session.capture == .paused else { return }
+        busy = true
+        operation = Task {
+            defer { busy = false }
+            do {
+                try await audio.prepare(); try Task.checkCancellation()
+                try audio.startCapture(); microphoneActive = true
+                // Analyzer timestamps restart at zero for every new capture stream.
+                committedThrough = -1; stableSpans = []; turnParts = [:]
+                session.resume(); connection?.record("session.resume")
+                UIApplication.shared.isIdleTimerDisabled = true
+                refreshActivity()
+            } catch {
+                audio.stop(); microphoneActive = false
+                self.error = (error as? RoomAudioError)?.errorDescription ?? "AMOS could not resume the microphone. Try again."
+            }
+        }
+    }
+    func end(reason: String = "user") {
+        sessionEpoch = UUID()
+        operation?.cancel(); followUp?.cancel(); commitTask?.cancel(); approvalTimeout?.cancel()
+        playback.interrupt(reason: "stop_phrase"); warningVoice.stopSpeaking(at: .immediate)
+        audio.stop(); microphoneActive = false; session.end(); presentation.hide(); turnParts = [:]
+        UIApplication.shared.isIdleTimerDisabled = false
+        activity.end()
+        let connection = connection; self.connection = nil
+        Task { await connection?.close(reason: reason) }
+    }
+    func address() {
+        guard session.capture == .capturing, !session.connectionLost else { return }
+        if playback.isSpeaking { playback.interrupt(reason: "barge_in") }
+        turnSource = "tap"; openFollowUp()
+    }
+    private func openFollowUp(acknowledge: Bool = true) {
+        guard session.capture == .capturing, !session.connectionLost else { return }
+        if acknowledge {
+            let firstAcknowledgement = session.dialogue != .addressed
+            session.address()
+            if firstAcknowledgement, UIApplication.shared.applicationState == .active {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
+            }
+        } else { session.waitForNextRequest() }
+        refreshActivity()
+        deadline = Date().addingTimeInterval(Double(followUpSeconds))
+        followUp?.cancel()
+        followUp = Task {
+            try? await Task.sleep(for: .seconds(followUpSeconds))
+            guard !Task.isCancelled else { return }
+            session.dialogue = .following
+            refreshActivity()
+        }
+    }
+    private func transcribed(_ span: TranscriptSpan) {
+        guard microphoneActive, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              span.endMS > committedThrough else { return }
+        let wake = Addressing.isWakePhrase(span.text)
+        if playback.isSpeaking {
+            // An uncancelled loudspeaker must not wake itself. Text stop/wake remains the fallback.
+            guard audio.echoCancelled || wake || Self.isStop(span.text) else { return }
+            playback.interrupt(reason: Self.isStop(span.text) ? "stop_phrase" : "barge_in")
+            session.dialogue = .interrupted
+            deadline = Date().addingTimeInterval(Double(followUpSeconds))
+        }
+        let addressed = wake || session.dialogue == .addressed || Date() < deadline || !turnParts.isEmpty
+        if addressed, session.dialogue != .addressed {
+            if wake { turnSource = "wake" }
+            openFollowUp()
+        }
+        if span.isFinal {
+            let key = "\(span.startMS):\(span.endMS)"
+            if stableSpans.insert(key).inserted {
+                connection?.record("transcript.final", ["span_id": .string(UUID().uuidString),
+                    "text": .string(span.text), "start_ms": .number(Double(span.startMS)),
+                    "end_ms": .number(Double(span.endMS)), "mode": .string(addressed ? "addressed" : "following")])
+                sentSpans += 1
+            }
+        }
+        guard addressed else { return }
+        for (key, old) in turnParts where old.startMS < span.endMS && old.endMS > span.startMS {
+            turnParts.removeValue(forKey: key)
+        }
+        turnParts[span.startMS] = span
+        if !span.isFinal {
+            connection?.record("transcript.partial", ["turn_id": .string(turnID), "text": .string(turnText)])
+        }
+        // A short debounce also handles devices that do not report a detector end event.
+        scheduleCommit()
+    }
+    private var turnText: String {
+        turnParts.sorted(by: { $0.key < $1.key }).map(\.value.text).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private func voiceActivity(_ speaking: Bool) {
+        if speaking {
+            commitTask?.cancel()
+            if playback.isSpeaking, audio.echoCancelled {
+                playback.interrupt(reason: "barge_in")
+                session.dialogue = .interrupted
+                deadline = Date().addingTimeInterval(Double(followUpSeconds))
+            }
+        } else if !turnParts.isEmpty { scheduleCommit(delayMS: 400) }
+    }
+    private func scheduleCommit(delayMS: Int = 700) {
+        commitTask?.cancel()
+        commitTask = Task {
+            try? await Task.sleep(for: .milliseconds(delayMS))
+            guard !Task.isCancelled else { return }; commitTurn()
+        }
+    }
+    private func commitTurn() {
+        let text = turnText
+        guard !text.isEmpty, microphoneActive else { return }
+        committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
+        turnParts = [:]
+        let normalized = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        if normalized.contains("back to the meeting") {
+            session.dialogue = .following; deadline = .distantPast; followUp?.cancel(); return
+        }
+        if Addressing.isOnlyWakePhrase(text) { openFollowUp(); return }
+        var payload: [String: JSONValue] = ["turn_id": .string(turnID), "text": .string(text), "source": .string(turnSource)]
+        turnID = UUID().uuidString
+        if Self.isStop(text) { payload["label"] = .string("stop") }
+        connection?.record("turn.commit", payload)
+        followUp?.cancel(); deadline = .distantPast
+        session.dialogue = Self.isStop(text) ? .following : .preparingReply
+        refreshActivity()
+    }
+    static func isStop(_ text: String) -> Bool {
+        let normalized = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        return ["stop", "stop talking", "wait", "be quiet", "amos stop", "amos stop talking"].contains(normalized)
+    }
+    private func receive(_ event: ServerEvent) {
+        defer { if session.isOpen { refreshActivity() } }
+        receivedEvents += 1
+        logger.debug("Capture state \(self.session.capture.rawValue, privacy: .public)")
+        let p = event.payload
+        switch event.type {
+        case "session.ready":
+            do {
+                if !session.locallyPaused { try audio.startCapture(); microphoneActive = true }
+                session.ready()
+                #if DEBUG
+                startupDiagnostic("AMOS ready: state=\(session.word) microphone=\(microphoneActive)")
+                #endif
+                UIApplication.shared.isIdleTimerDisabled = microphoneActive
+                checkDeviceHealth()
+            } catch { captureFailed() }
+        case "session.snapshot":
+            guard let snapshot = try? event.decodedPayload(SessionSnapshot.self) else { return }
+            // A reconnect snapshot never restarts an interrupted generation.
+            playback.interrupt(reason: "gap")
+            session.reconcile(snapshot)
+            if snapshot.capture == .capturing, !session.locallyPaused, !microphoneActive {
+                do { try audio.startCapture(); microphoneActive = true; UIApplication.shared.isIdleTimerDisabled = true }
+                catch { captureFailed() }
+            }
+            if snapshot.capture == .paused, microphoneActive { pause(reason: "interruption") }
+            if snapshot.capture == .ended { end() }
+        case "session.rejected":
+            end(); error = "AMOS could not open this session. Sign in again and try."
+        case "response.begin":
+            guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,
+                  let generation = p["generation"]?.integer else { return }
+            commitTask?.cancel(); turnParts = [:]; followUp?.cancel(); deadline = .distantPast
+            if playback.begin(id: id, generation: generation) { session.dialogue = .preparingReply }
+        case "response.audio":
+            guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,
+                  let generation = p["generation"]?.integer, let index = p["index"]?.integer,
+                  p["sample_rate"]?.integer == 24_000, p["encoding"]?.string == "pcm_s16le",
+                  let encoded = p["pcm"]?.string, let data = Data(base64Encoded: encoded) else { return }
+            playback.append(id: id, generation: generation, index: index, data: data)
+        case "response.done":
+            if let id = p["response_id"]?.string, let generation = p["generation"]?.integer {
+                playback.complete(id: id, generation: generation)
+            }
+        case "response.cancel":
+            if p["response_id"]?.string == playback.order.responseID,
+               p["generation"]?.integer == playback.order.generation { playback.interrupt(reason: "correction"); openFollowUp() }
+        case "approval.request":
+            if let approval = try? event.decodedPayload(Approval.self) { session.requestApproval(approval) }
+        case "approval.clear":
+            guard let id = p["approval_id"]?.string, let version = p["scope_version"]?.integer else { return }
+            session.clearApproval(id: id, scopeVersion: version)
+            if session.approval == nil {
+                approvalTimeout?.cancel()
+                if pendingDecision == "not_yet" { turnSource = "tap"; openFollowUp() }
+                else { session.dialogue = .following }
+                pendingDecision = nil
+            }
+        case "display.present", "display.clear":
+            presentation.receive(type: event.type, payload: p)
+        case "session.budget":
+            let sentence = p["sentence"]?.string
+            end()
+            if let sentence { error = sentence; speakWarning(sentence) }
+        default: break // Ignore future camera and motion events in this pilot.
+        }
+    }
+    func resolve(approve: Bool) {
+        guard let approval = session.approval, !session.decisionPending, !session.connectionLost else { return }
+        session.decisionPending = true
+        pendingDecision = approve ? "approve" : "not_yet"
+        connection?.record("approval.resolve", ["approval_id": .string(approval.id),
+            "scope_version": .number(Double(approval.scopeVersion)), "decision": .string(pendingDecision!)])
+        approvalTimeout?.cancel()
+        approvalTimeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, session.approval == approval else { return }
+            session.decisionPending = false
+        }
+    }
+    private func captureFailed() {
+        pause(reason: "interruption")
+        error = "On-device transcription stopped. Tap Resume to try again."
+    }
+    private func transportFailed(_ error: Error) {
+        end()
+        if let failure = error as? APIError, failure.invalidatesLogin {
+            signOut(); self.error = "Your AMOS sign-in expired. Sign in again."
+        } else if let failure = error as? MeetingConnectionFailure {
+            self.error = failure.errorDescription
+        } else if let failure = error as? APIError {
+            switch failure.code {
+            case "session_unavailable": self.error = "The server could not find this meeting session after reconnecting. Try Start again."
+            case "session_unauthorized": self.error = "AMOS could not authorize the meeting connection. Sign out and sign in again."
+            case "invalid_socket_path": self.error = "AMOS returned an invalid meeting connection. The platform needs an update."
+            case "session_expired": self.error = "This meeting session expired. Tap Start for a new session."
+            default: self.error = "The meeting connection ended. Tap Start to reconnect."
+            }
+        } else { self.error = "The meeting connection ended. Tap Start to reconnect." }
+    }
+    func systemInterruption() { pause(reason: "interruption") }
+    private func refreshActivity() {
+        if session.isOpen { activity.update(company: selectedCompany, state: session) }
+    }
+    func routeChanged() {
+        guard microphoneActive, !session.locallyPaused else { return }
+        playback.interrupt(reason: "gap"); audio.stop(); microphoneActive = false
+        operation?.cancel()
+        operation = Task {
+            do {
+                try await audio.prepare(); try Task.checkCancellation()
+                try audio.startCapture(); microphoneActive = true
+                committedThrough = -1; stableSpans = []; turnParts = [:]
+            } catch { captureFailed() }
+        }
+    }
+    func checkDeviceHealth() {
+        guard session.isOpen else { return }
+        let state = ProcessInfo.processInfo.thermalState
+        if state == .serious || state == .critical {
+            pause(reason: "thermal")
+            if !thermalWarned { thermalWarned = true; speakWarning("I need a minute. I’m too warm.") }
+        }
+        let device = UIDevice.current
+        if !batteryWarned, device.batteryState == .unplugged,
+           ProcessInfo.processInfo.isLowPowerModeEnabled || (device.batteryLevel >= 0 && device.batteryLevel < 0.2) {
+            batteryWarned = true; speakWarning("Plug me in.")
+        }
+    }
+    private func speakWarning(_ text: String) {
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        warningVoice.speak(utterance)
+    }
+    static var machineID: String {
+        var system = utsname(); uname(&system)
+        let size = MemoryLayout.size(ofValue: system.machine)
+        return withUnsafePointer(to: &system.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: size) { String(cString: $0) }
+        }
+    }
+}
