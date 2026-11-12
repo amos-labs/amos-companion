@@ -7,6 +7,14 @@ import Security
 @MainActor @Observable
 final class CompanionModel {
     enum Screen: Equatable { case signIn, companies, room }
+    enum Destination: Hashable { case conversation, work, account }
+    var destination: Destination = .conversation
+    var meetingMode = false
+    var messageDraft = ""
+    var operatorProjection = OperatorProjection()
+    var switchingCompany = false
+    private var companyEpoch = UUID()
+    private var contextTask: Task<Void, Never>?
     var screen: Screen = .signIn
     var email = ""
     var password = ""
@@ -92,7 +100,11 @@ final class CompanionModel {
             }
         }
     }
+    func enterMeeting() { destination = .conversation; meetingMode = true }
+    func leaveMeeting() { end(reason: "leave_meeting"); meetingMode = false }
     private func startFromShortcut() {
+        guard !busy, !switchingCompany else { return }
+        enterMeeting()
         guard identity != nil else {
             screen = .signIn
             if error == nil { error = "Sign in to AMOS, then run Start AMOS Meeting again." }
@@ -107,7 +119,68 @@ final class CompanionModel {
         selectedCompany = memberships.first(where: { $0.tenantID == login.tenantID })?.tenantName ?? login.tenantSlug
         password = ""
         screen = .room
+        refreshOperatorContext()
     }
+    func refreshOperatorContext() {
+        guard let identity, !switchingCompany else { return }
+        contextTask?.cancel()
+        let epoch = companyEpoch
+        let request = operatorProjection.begin(company: identity.tenantID)
+        contextTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let context: OperatorContext
+                do { context = try await api.operatorContext(accessToken: auth.token()) }
+                catch let failure as APIError where failure.status == 401 {
+                    context = try await api.operatorContext(accessToken: auth.token(force: true))
+                }
+                try Task.checkCancellation()
+                guard epoch == companyEpoch else { return }
+                try operatorProjection.accept(context, request: request)
+            } catch is CancellationError { return }
+            catch {
+                guard epoch == companyEpoch, !Task.isCancelled else { return }
+                let failure = error as? APIError
+                let message: String
+                switch failure?.code {
+                case "company_mismatch": message = "AMOS returned another company's work. Nothing was displayed."
+                case "unsupported_context": message = "This app needs an update to read your workspace."
+                default:
+                    message = failure?.status == 403 ? "Your account cannot view this company's work." : "Your work could not be loaded. Try again."
+                }
+                operatorProjection.fail(message, request: request)
+            }
+        }
+    }
+    func switchCompany(to membership: CompanyMembership) {
+        guard !busy, !switchingCompany, membership.isActive,
+              let original = identity, membership.tenantID != original.tenantID else { return }
+        end(reason: "company_switch")
+        companyEpoch = UUID(); let epoch = companyEpoch
+        contextTask?.cancel(); operatorProjection.clear(); messageDraft = ""
+        selectedCompany = "Switching company…"; meetingMode = false
+        switchingCompany = true; busy = true
+        operation = Task {
+            do {
+                let response = try await auth.switchCompany(to: membership)
+                try Task.checkCancellation()
+                guard epoch == companyEpoch else { return }
+                switchingCompany = false; busy = false
+                acceptIdentity(response)
+                destination = .conversation
+            } catch {
+                guard epoch == companyEpoch else { return }
+                switchingCompany = false; busy = false
+                if let failure = error as? APIError, failure.invalidatesLogin {
+                    signOut(); self.error = "Your AMOS sign-in expired. Sign in again."; return
+                }
+                acceptIdentity(original)
+                self.error = "AMOS could not switch companies. Your previous company is still selected."
+            }
+        }
+    }
+    var currentCompanyID: String? { identity?.tenantID }
+
     func signIn() {
         guard !busy else { return }
         guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !password.isEmpty else {
@@ -149,6 +222,8 @@ final class CompanionModel {
         }
     }
     func signOut() {
+        companyEpoch = UUID(); contextTask?.cancel(); operatorProjection.clear()
+        messageDraft = ""; destination = .conversation; meetingMode = false; switchingCompany = false; busy = false
         end(reason: "sign_out")
         operation?.cancel()
         identity = nil; password = ""; email = ""; memberships = []; selectedCompany = ""
@@ -156,7 +231,7 @@ final class CompanionModel {
         Task { await auth.clear() }
     }
     func start() {
-        guard !session.isOpen, let identity else { return }
+        guard !busy, !switchingCompany, !session.isOpen, let identity else { return }
         sessionEpoch = UUID(); let epoch = sessionEpoch
         session.prepare(); presentation.hide(); error = nil; thermalWarned = false; batteryWarned = false
         playback.reset()

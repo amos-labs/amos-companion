@@ -85,6 +85,21 @@ struct PlatformClient: Sendable {
     func refresh(_ token: String) async throws -> LoginResponse {
         try await post("api/v1/auth/refresh", body: ["refresh_token": token])
     }
+    func operatorContext(accessToken: String) async throws -> OperatorContext {
+        var request = URLRequest(url: baseURL.appending(path: "api/v1/companion/operator-context"),
+                                 cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
+        guard baseURL.scheme == "https", baseURL.host != nil else { throw APIError(status: 0, code: "invalid_host") }
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await transport.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw APIError(status: (response as? HTTPURLResponse)?.statusCode ?? 0, code: "context_unavailable")
+        }
+        return try JSONDecoder().decode(OperatorContext.self, from: data)
+    }
+    func switchCompany(_ tenantID: String, accessToken: String) async throws -> LoginResponse {
+        try await post("api/v1/auth/switch-tenant", body: ["tenant_id": tenantID], token: accessToken)
+    }
     func createSession(_ body: SessionRequest, accessToken: String) async throws -> SessionResponse {
         try await post("api/v1/companion/sessions", body: body, token: accessToken)
     }
@@ -155,14 +170,26 @@ enum LoginKeychain {
     static func clear() { SecItemDelete(query as CFDictionary) }
 }
 
+protocol LoginStorage: Sendable {
+    func read() throws -> StoredLogin?
+    func save(_ login: StoredLogin) throws
+    func clear()
+}
+struct DeviceLoginStorage: LoginStorage {
+    func read() throws -> StoredLogin? { try LoginKeychain.read() }
+    func save(_ login: StoredLogin) throws { try LoginKeychain.save(login) }
+    func clear() { LoginKeychain.clear() }
+}
+
 /// Serializes refresh rotation so concurrent API calls cannot reuse a refresh token.
 actor CompanyAuth {
     let api: PlatformClient
+    private let storage: any LoginStorage
     private var login: StoredLogin?
     private var refreshing: Task<LoginResponse, Error>?
-    init(api: PlatformClient) { self.api = api }
+    init(api: PlatformClient, storage: any LoginStorage = DeviceLoginStorage()) { self.api = api; self.storage = storage }
     func restore() throws -> LoginResponse? {
-        let stored = try LoginKeychain.read()
+        let stored = try storage.read()
         guard stored?.host == api.baseURL.absoluteString else { return nil }
         login = stored
         return stored?.response
@@ -170,7 +197,7 @@ actor CompanyAuth {
     func store(_ response: LoginResponse) throws {
         let stored = StoredLogin(host: api.baseURL.absoluteString, response: response,
                                  expiresAt: Date().addingTimeInterval(response.expiresIn))
-        try LoginKeychain.save(stored)
+        try storage.save(stored)
         login = stored
     }
     func token(force: Bool = false) async throws -> String {
@@ -183,6 +210,7 @@ actor CompanyAuth {
         do {
             return try await task.value.accessToken
         } catch {
+            guard self.login?.response.refreshToken == login.response.refreshToken else { throw CancellationError() }
             if let error = error as? APIError, error.invalidatesLogin { clear() }
             throw error
         }
@@ -196,5 +224,20 @@ actor CompanyAuth {
         try store(response)
         return response
     }
-    func clear() { refreshing?.cancel(); refreshing = nil; login = nil; LoginKeychain.clear() }
+    func switchCompany(to membership: CompanyMembership) async throws -> LoginResponse {
+        let accessToken = try await token()
+        guard let expected = login else { throw CancellationError() }
+        guard expected.response.tenants.contains(where: { $0.isActive && $0.tenantID == membership.tenantID && $0.userID == membership.userID }) else {
+            throw APIError(status: 403, code: "tenant_access_denied")
+        }
+        let response = try await api.switchCompany(membership.tenantID, accessToken: accessToken)
+        guard login?.response.refreshToken == expected.response.refreshToken else { throw CancellationError() }
+        guard membership.isActive, response.tenantID == membership.tenantID, response.userID == membership.userID else {
+            throw APIError(status: 0, code: "company_mismatch")
+        }
+        refreshing?.cancel(); refreshing = nil
+        try store(response)
+        return response
+    }
+    func clear() { refreshing?.cancel(); refreshing = nil; login = nil; storage.clear() }
 }

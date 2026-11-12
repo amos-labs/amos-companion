@@ -8,7 +8,7 @@ struct ContentView: View {
             switch model.screen {
             case .signIn: SignInView(model: model)
             case .companies: CompanyView(model: model)
-            case .room: RoomView(model: model)
+            case .room: CompanionHomeView(model: model)
             }
         }
         .preferredColorScheme(.dark)
@@ -101,6 +101,9 @@ struct RoomView: View {
                     AmosWordmark().opacity(0.65)
                     HStack {
                         Menu {
+                            Button { model.leaveMeeting() } label: {
+                                Label(model.session.isOpen ? "End meeting and return" : "Back to Conversation", systemImage: "bubble.left")
+                            }
                             Button { showScreenOptions = true } label: {
                                 Label("Show on a screen", systemImage: "tv")
                             }

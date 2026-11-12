@@ -11,7 +11,19 @@ private final class StubRegistry: @unchecked Sendable {
     }
     func receive(_ request: URLRequest) -> (Int, Data) {
         lock.lock(); defer { lock.unlock() }
-        let host = request.url!.host!; requests[host] = request
+        let host = request.url!.host!
+        var recorded = request
+        if recorded.httpBody == nil, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var body = Data(); var bytes = [UInt8](repeating: 0, count: 1024)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                if count <= 0 { break }
+                body.append(contentsOf: bytes.prefix(count))
+            }
+            recorded.httpBody = body
+        }
+        requests[host] = recorded
         return stubs[host] ?? (500, Data())
     }
     func request(host: String) -> URLRequest? {
@@ -67,5 +79,64 @@ final class PlatformRequestTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-only-token")
         XCTAssertEqual(request.url?.path, "/api/v1/companion/sessions")
         XCTAssertNil(request.url?.query)
+    }
+}
+
+private final class MemoryLoginStorage: LoginStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: StoredLogin?
+    func read() throws -> StoredLogin? { lock.lock(); defer { lock.unlock() }; return value }
+    func save(_ login: StoredLogin) throws { lock.lock(); defer { lock.unlock() }; value = login }
+    func clear() { lock.lock(); defer { lock.unlock() }; value = nil }
+}
+
+extension PlatformRequestTests {
+    private func accountFixture(company: String, user: String, refresh: String) -> LoginResponse {
+        LoginResponse(userID: user, tenantID: company, tenantSlug: company, role: "member",
+            tenants: [CompanyMembership(userID: "user-a", tenantID: "company-a", tenantName: "Company A", tenantSlug: "a", role: "member", isActive: true),
+                      CompanyMembership(userID: "user-b", tenantID: "company-b", tenantName: "Company B", tenantSlug: "b", role: "member", isActive: true)],
+            accessToken: "disposable-access", refreshToken: refresh, expiresIn: 3600)
+    }
+    func testContextUsesNoStoreAndCompanyBearer() async throws {
+        let host = "context.test.invalid"
+        let response = try OperatorContextTests.fixture()
+        let json: [String: Any] = ["schema":response.schema,"tenant_id":"company-a", "workspace":["schema":"amos.workflow_workspace.v1", "tenant_id":"company-a", "mode":"focused", "revision":1,"package_keys":[],"catalog":[]], "specialists":[], "truncated":false]
+        StubRegistry.shared.set(host: host, status: 200, data: try JSONSerialization.data(withJSONObject: json))
+        let context = try await client(host).operatorContext(accessToken: "disposable-company-token")
+        try context.validate(company: "company-a")
+        let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/api/v1/companion/operator-context")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer disposable-company-token")
+        XCTAssertNil(request.url?.query)
+    }
+    func testExplicitCompanySwitchPinsTargetMembership() async throws {
+        let host = "switch.test.invalid"
+        let original = accountFixture(company: "company-a", user: "user-a", refresh: "original-refresh")
+        let target = accountFixture(company: "company-b", user: "user-b", refresh: "target-refresh")
+        StubRegistry.shared.set(host: host, status: 200, data: try JSONEncoder().encode(target))
+        let storage = MemoryLoginStorage()
+        let auth = CompanyAuth(api: client(host), storage: storage)
+        try await auth.store(original)
+        let switched = try await auth.switchCompany(to: original.tenants[1])
+        XCTAssertEqual(switched.tenantID, "company-b")
+        XCTAssertEqual(try storage.read()?.response.userID, "user-b")
+        let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
+        XCTAssertEqual(request.url?.path, "/api/v1/auth/switch-tenant")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer disposable-access")
+        let body = try XCTUnwrap(request.httpBody)
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: body) as? [String:String])?["tenant_id"], "company-b")
+    }
+    func testWrongCompanySwitchResponseCannotReplaceCredentials() async throws {
+        let host = "wrong-switch.test.invalid"
+        let original = accountFixture(company: "company-a", user: "user-a", refresh: "original-refresh")
+        StubRegistry.shared.set(host: host, status: 200, data: try JSONEncoder().encode(original))
+        let storage = MemoryLoginStorage()
+        let auth = CompanyAuth(api: client(host), storage: storage)
+        try await auth.store(original)
+        do { _ = try await auth.switchCompany(to: original.tenants[1]); XCTFail("Wrong target accepted") }
+        catch let error as APIError { XCTAssertEqual(error.code, "company_mismatch") }
+        XCTAssertEqual(try storage.read()?.response.tenantID, "company-a")
     }
 }

@@ -1,3 +1,13 @@
+# Conversation foundation review — build 0.3.0 (9)
+
+This review build adds Conversation / Work / Account navigation. Conversation sending is not connected yet. For the existing spoken demo, choose **Open Meeting mode** and use the meeting checks below.
+
+Before accepting this foundation, test a real company context, authorization failure, refresh, empty selection, workflow review, and company switch. Start a meeting and verify Pause remains visible when switching tabs. Switch companies or sign out while a context request is in flight; no old draft, card, or work data may reappear. Changes made through web workflow setup must remain unapplied in the phone until confirmed on refresh. Do not present a room approval as an executed Mission.
+
+The static viewer is a prepared component; new document/page events, live assistant messaging/history, signed execution approvals, and cloud notification integration remain pending. See `docs/CONVERSATION_FOUNDATION.md`.
+
+---
+
 # AMOS iPhone demo runbook
 
 ## Before presenting
