@@ -9,9 +9,9 @@ struct AMOSMeetingCompanionApp: App {
             ContentView(model: model)
                 .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
                     guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                          raw == AVAudioSession.InterruptionType.began.rawValue,
-                          model.session.isOpen, model.session.capture != .paused else { return }
-                    model.systemInterruption()
+                          raw == AVAudioSession.InterruptionType.began.rawValue else { return }
+                    model.conversation.handleInterruption()
+                    if model.session.isOpen, model.session.capture != .paused { model.systemInterruption() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in model.checkDeviceHealth() }
                 .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in model.checkDeviceHealth() }
@@ -19,7 +19,10 @@ struct AMOSMeetingCompanionApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
                     let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                     if raw == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue ||
-                        raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { model.routeChanged() }
+                        raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                        model.conversation.handleInterruption()
+                        model.routeChanged()
+                    }
                 }
                 .onAppear { UIDevice.current.isBatteryMonitoringEnabled = true }
         }

@@ -1,10 +1,18 @@
-# Conversation foundation review — build 0.3.0 (9)
+# Conversation acceptance — build 0.3.0 (10)
 
-This review build adds Conversation / Work / Account navigation. Conversation sending is not connected yet. For the existing spoken demo, choose **Open Meeting mode** and use the meeting checks below.
+Current status: production session creation returned the company rollout error on the user's intended AMOS Labs workspace. Do not present Conversation as verified until that gate is resolved. Compare Account → Company ID with the deployed allowlist documented in [integration notes](docs/CONVERSATION_FOUNDATION.md).
 
-Before accepting this foundation, test a real company context, authorization failure, refresh, empty selection, workflow review, and company switch. Start a meeting and verify Pause remains visible when switching tabs. Switch companies or sign out while a context request is in flight; no old draft, card, or work data may reappear. Changes made through web workflow setup must remain unapplied in the phone until confirmed on refresh. Do not present a room approval as an executed Mission.
+After backend resolution:
 
-The static viewer is a prepared component; new document/page events, live assistant messaging/history, signed execution approvals, and cloud notification integration remain pending. See `docs/CONVERSATION_FOUNDATION.md`.
+1. Sign in, confirm the intended company and ID, and send “Say hello in one sentence.” Verify one streamed real reply and no microphone permission for typing.
+2. Enable spoken replies. Verify platform voice or the explicit Conversation system-voice fallback, speaker volume, text/audio correspondence, Stop, and barge-in without duplicate replies.
+3. Tap the microphone; verify immediate hearing/working feedback, transcription, explicit Pause, and silence while waiting for the next request. Test a call/audio-route interruption and explicit resumption.
+4. Reconnect during a reply. Stored text must not duplicate, live audio must not replay, and an uncertain user message must not automatically resend. Relaunch, switch companies, and sign out; no other company's conversation or files may appear.
+5. Complete secure browser sign-in. On an eligible owner/admin account, verify consent, exact approval scope, Face ID/passcode cancellation, Yes and No, and server-confirmed clearing. A websocket acknowledgement alone must not execute work.
+6. Attach a supported small file, receive a real generated file, download/share it, and inspect Markdown and HTML display cards. Verify display.clear closes the viewer and HTML cannot navigate or load remote content.
+7. Check Work refresh and hosted workflow review. Native Mission decision answering is still pending. Check external-screen mirroring and microphone/playback routing on actual receiver hardware.
+
+Automated contract tests do not replace these live checks. No TestFlight upload is included. The following sections retain historical Meeting checks; older build numbers describe those earlier acceptance records.
 
 ---
 

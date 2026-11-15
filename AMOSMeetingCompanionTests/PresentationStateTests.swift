@@ -39,7 +39,7 @@ final class PresentationStateTests: XCTestCase {
         state.receive(type: "display.present", payload: payload(id: "invalid"))
         XCTAssertNil(state.card)
         var oversized = payload()
-        oversized["text"] = .string(String(repeating: "a", count: 20_001))
+        oversized["text"] = .string(String(repeating: "a", count: 24 * 1024 + 1))
         state.receive(type: "display.present", payload: oversized)
         XCTAssertNil(state.card)
     }

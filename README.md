@@ -2,11 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (9), Conversation foundation review build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (10), Conversation integration review build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
 
-Conversation / Work / Account navigation extends the existing Meeting experience. Conversation messaging is explicitly unavailable until the new backend events are frozen; its draft stays in memory. Meeting mode continues using the existing production contract. Work reads the current company operator-context endpoint, and Account supports explicit company switching. Workflow changes use the existing web approval flow. See [the foundation scope and backend integration checklist](docs/CONVERSATION_FOUNDATION.md).
+Conversation now implements the November 14 contract: typed messages, streamed replies, voice, scoped replay, files, display cards, and browser-consented signed approvals. Work and Account retain real company context and explicit switching. The current live phone test is blocked by the backend Conversation company gate, so this is not fully accepted for a demo. See [integration scope, verification, and the rollout blocker](docs/CONVERSATION_FOUNDATION.md).
 
 ## Run
 
@@ -16,9 +16,9 @@ The simulator can exercise sign-in and UI, but cannot establish that SpeechAnaly
 
 Choose Open Meeting mode, then tap Start to authorize microphone and speech recognition and install the English on-device model if needed. Once the company session is ready, AMOS shows Listening. The first addressed recognition result shows Hearing you and gives a light foreground haptic; Thinking confirms submission. Say a leading “AMOS” or “Hey AMOS,” or tap the word and then ask a question. Replies are real platform PCM, not synthesized locally from response text. The follow-up window defaults to eight seconds. The screen stays awake while capturing. Pause releases the microphone. System interruptions pause and require an explicit Resume.
 
-If a reply contains only silence, the app reports that the platform voice service needs attention instead of substituting a fake response. Sign out is available on Start. During a Debug session, triple-tap the word for connection counters and End meeting. No debug transcript, token, audio, or approval sentence is logged.
+In Meeting, a silent platform reply reports a voice-service problem. Conversation can fall back to on-device speech of the actual response text. Sign out is available on Start. During a Debug session, triple-tap the word for connection counters and End meeting. No debug transcript, token, audio, or approval sentence is logged.
 
-## Implemented
+## Existing Meeting behavior
 
 - Production HTTPS sign-in and explicit tenant selection using the private backend's actual response schema.
 - Rotating refresh tokens serialized through an actor; this-device-only, after-first-unlock Keychain storage; identity pinning across refresh.
@@ -37,17 +37,19 @@ If a reply contains only silence, the app reports that the platform voice servic
 
 The shared scheme builds the app, its Live Activity extension, and unit tests. Simulator builds use ad-hoc signing with simulator-only entitlements so Keychain works; do not disable code signing when testing sign-in. Xcode’s default DerivedData directory is suitable. If Documents file-provider metadata causes a resource-fork signing error, use a DerivedData path under /private/tmp rather than the Documents workspace. No package installation is needed. Backend URL is `AMOS_PLATFORM_URL` in the app target's build settings, expanded through `Configuration/Info.plist`; only HTTPS is accepted. The bundle identifier is `com.amoslabs.meetingcompanion`, and the extension is `.activity`.
 
-The current signed Release archive is `AMOSMeetingCompanion-0.3.0-9.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
+The current signed Release archive is `AMOSMeetingCompanion-0.3.0-10.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
 
-For TestFlight, use the matching App Store Connect app and review build 9 through Xcode Organizer before distribution. `Configuration/ExportOptions.plist` supports export of a signed archive; it does not upload automatically. No TestFlight upload was performed during this fix.
+For TestFlight, use the matching App Store Connect app and review build 10 through Xcode Organizer before distribution. `Configuration/ExportOptions.plist` supports export of a signed archive; it does not upload automatically. No TestFlight upload was performed during this fix.
 
 ## Validation
 
-The live app and embedded widget compile for the simulator and iPhone Release archive. The 44-test suite covers deployed server payload decoding, HTTP request/auth header construction, error mapping, HTTPS/WSS origin pinning, snapshots, approval versions, paused reconnect, wake phrases, event ordering/deduplication, protected-outbox serialization, PCM ordering, old-generation rejection, and malformed/capped chunks, and an actual device-only Keychain write/read/delete in the signed simulator test host.
+The live app and embedded widget compile for the simulator and iPhone Release archive. The 58-test suite covers deployed server payload decoding, HTTP request/auth header construction, error mapping, HTTPS/WSS origin pinning, snapshots, approval versions, paused reconnect, wake phrases, event ordering/deduplication, protected-outbox serialization, PCM ordering, old-generation rejection, and malformed/capped chunks, and an actual device-only Keychain write/read/delete in the signed simulator test host.
 
 Physical-device verification (October 28, 2026): the signed-in iPhone created a production companion session, received initial WebSocket 404s, connected after bounded retries, received server frames, and reached `Listening` with the microphone active in build 5. Real audible Qwen replies, background/lock behavior, Live Activity intents, acoustic interruption, and latency remain demo acceptance checks. See `DEMO_RUNBOOK.md`.
 
-## Backend dependencies and remaining scope
+## Historical Meeting dependencies and remaining scope
+
+For the current Conversation contract and production test blocker, use [the integration notes](docs/CONVERSATION_FOUNDATION.md). The following describes the older Meeting path.
 
 Reviewed private `amos-labs/amos-managed-platform` commit `dafbf87` (October 28, 2026), particularly `src/routes/companion.rs`, `src/services/companion.rs`, `src/routes/auth.rs`, and the example session client. Private backend source and credentials are not included in this project bundle.
 

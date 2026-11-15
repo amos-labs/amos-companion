@@ -24,7 +24,7 @@ struct DocumentPageViewer: UIViewRepresentable {
         var reference: ViewerReference
         init(reference: ViewerReference) { self.reference = reference }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
             guard let url = action.request.url, reference.allowsNavigation(to: url) else {
                 decisionHandler(.cancel); return
             }

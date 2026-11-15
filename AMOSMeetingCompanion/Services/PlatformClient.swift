@@ -24,15 +24,19 @@ struct LoginResponse: Codable, Sendable {
     let accessToken: String
     let refreshToken: String
     let expiresIn: TimeInterval
+    var oauthClientID: String? = nil
+    var approvalKeyID: String? = nil
     enum CodingKeys: String, CodingKey {
         case userID = "user_id", tenantID = "tenant_id", tenantSlug = "tenant_slug", role, tenants
         case accessToken = "access_token", refreshToken = "refresh_token", expiresIn = "expires_in"
+        case oauthClientID, approvalKeyID
     }
 }
 
 struct APIError: Error, Sendable {
     let status: Int
     let code: String
+    var sentence: String? = nil
     var loginSentence: String {
         switch code {
         case "invalid_credentials": return "That email or password did not match."
@@ -91,7 +95,7 @@ struct PlatformClient: Sendable {
         guard baseURL.scheme == "https", baseURL.host != nil else { throw APIError(status: 0, code: "invalid_host") }
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        let (data, response) = try await transport.data(for: request)
+        let (data, response) = try await transport.data(for: request, delegate: PlatformRedirectGuard(origin: baseURL))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw APIError(status: (response as? HTTPURLResponse)?.statusCode ?? 0, code: "context_unavailable")
         }
@@ -110,11 +114,11 @@ struct PlatformClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await transport.data(for: request)
+        let (data, response) = try await transport.data(for: request, delegate: PlatformRedirectGuard(origin: baseURL))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             throw APIError(status: (response as? HTTPURLResponse)?.statusCode ?? 0,
-                           code: parsed?["code"] as? String ?? "request_failed")
+                           code: parsed?["code"] as? String ?? "request_failed", sentence: parsed?["error"] as? String)
         }
         return try JSONDecoder().decode(Response.self, from: data)
     }
@@ -216,7 +220,11 @@ actor CompanyAuth {
         }
     }
     private func refreshAndStore(expected: StoredLogin) async throws -> LoginResponse {
-        let response = try await api.refresh(expected.response.refreshToken)
+        let response: LoginResponse
+        if let clientID = expected.response.oauthClientID, let keyID = expected.response.approvalKeyID {
+            let tokens = try await api.oauthForm(["grant_type":"refresh_token","client_id":clientID,"refresh_token":expected.response.refreshToken])
+            response = try await api.oauthIdentity(tokens: tokens, clientID: clientID, keyID: keyID)
+        } else { response = try await api.refresh(expected.response.refreshToken) }
         guard login?.response.refreshToken == expected.response.refreshToken else { throw CancellationError() }
         guard response.userID == expected.response.userID, response.tenantID == expected.response.tenantID else {
             clear(); throw APIError(status: 401, code: "invalid_refresh_token")
@@ -230,7 +238,11 @@ actor CompanyAuth {
         guard expected.response.tenants.contains(where: { $0.isActive && $0.tenantID == membership.tenantID && $0.userID == membership.userID }) else {
             throw APIError(status: 403, code: "tenant_access_denied")
         }
-        let response = try await api.switchCompany(membership.tenantID, accessToken: accessToken)
+        let response: LoginResponse
+        if let clientID = expected.response.oauthClientID, let keyID = expected.response.approvalKeyID {
+            let tokens: OAuthTokens = try await api.post("oauth/switch-tenant", body: ["tenant_id":membership.tenantID], token: accessToken)
+            response = try await api.oauthIdentity(tokens: tokens, clientID: clientID, keyID: keyID)
+        } else { response = try await api.switchCompany(membership.tenantID, accessToken: accessToken) }
         guard login?.response.refreshToken == expected.response.refreshToken else { throw CancellationError() }
         guard membership.isActive, response.tenantID == membership.tenantID, response.userID == membership.userID else {
             throw APIError(status: 0, code: "company_mismatch")

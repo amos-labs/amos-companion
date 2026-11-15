@@ -1,0 +1,71 @@
+import Foundation
+
+/// Conversation has no message acknowledgement/idempotency guarantee. Never replay a user send.
+@MainActor
+final class ConversationConnection {
+    var onEvent: ((ConversationEvent) -> Void)?
+    var onConnection: ((Bool) -> Void)?
+    var onFailure: ((String) -> Void)?
+    var cursor: () -> Int = { 0 }
+    var speak: () -> Bool = { true }
+    private let factory: (String) throws -> any CompanionSocket
+    private let token: @Sendable (Bool) async throws -> String
+    private var socket: (any CompanionSocket)?
+    private var runner: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    private var closed = false
+    private(set) var connected = false
+    init(token: @escaping @Sendable (Bool) async throws -> String, factory: @escaping (String) throws -> any CompanionSocket) {
+        self.token = token; self.factory = factory
+    }
+    func open() { runner = Task { [weak self] in await self?.run() } }
+    func send(_ type: String, _ payload: [String: JSONValue] = [:]) async throws {
+        guard connected, let socket else { throw APIError(status: 0, code: "not_connected") }
+        let envelope: [String: JSONValue] = ["schema_version": .number(1), "type": .string(type), "payload": .object(payload)]
+        let text = String(decoding: try JSONEncoder().encode(envelope), as: UTF8.self)
+        try await socket.send(text)
+    }
+    private func run() async {
+        var attempts = 0
+        var refresh = false
+        while !closed, !Task.isCancelled {
+            do {
+                let bearer = try await token(refresh); refresh = false
+                try Task.checkCancellation()
+                let socket = try factory(bearer); self.socket = socket
+                try await socket.open(); try Task.checkCancellation()
+                connected = true
+                try await send("session.resume", ["last_server_seq": .number(Double(cursor())), "speak": .bool(speak())])
+                onConnection?(true)
+                attempts = 0
+                heartbeat = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(15))
+                        guard !Task.isCancelled else { return }
+                        do { try await self?.send("session.ping") }
+                        catch { self?.socket?.close(); return }
+                    }
+                }
+                while !closed, !Task.isCancelled {
+                    let data = try await socket.receive()
+                    if let event = try? JSONDecoder().decode(ConversationEvent.self, from: data) { onEvent?(event) }
+                }
+            } catch {
+                guard !closed, !Task.isCancelled else { return }
+                let status = socket?.statusCode ?? (error as? APIError)?.status ?? 0
+                connected = false; onConnection?(false); heartbeat?.cancel(); socket?.close(); socket = nil
+                attempts += 1
+                if status == 401 { refresh = true }
+                if status == 403 || status == 404 || attempts >= 8 {
+                    onFailure?(status == 404 ? "This conversation is no longer available. Start a new conversation." : "The conversation could not reconnect. Try again.")
+                    return
+                }
+                try? await Task.sleep(for: .seconds(min(8, attempts)))
+            }
+        }
+    }
+    func reconnect() { socket?.close() }
+    func close() {
+        closed = true; connected = false; runner?.cancel(); heartbeat?.cancel(); socket?.close(); socket = nil
+    }
+}

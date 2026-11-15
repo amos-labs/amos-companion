@@ -34,6 +34,8 @@ final class CompanionModel {
     var companies: [String] { memberships.map(\.tenantName) }
     let api = PlatformClient.configured
     private let auth: CompanyAuth
+    let conversation: ConversationModel
+    private let browserSignIn = BrowserSignIn()
     private let audio = RoomAudio()
     private let playback: PlatformPCMPlayer
     private let activity = MeetingLiveActivity()
@@ -58,8 +60,23 @@ final class CompanionModel {
     private let logger = Logger(subsystem: "com.amoslabs.meetingcompanion", category: "session")
 
     init() {
-        auth = CompanyAuth(api: api)
+        let companyAuth = CompanyAuth(api: api)
+        auth = companyAuth
+        conversation = ConversationModel(api: api, token: { force in try await companyAuth.token(force: force) })
         playback = PlatformPCMPlayer(engine: audio.engine)
+        conversation.onWorkChanged = { [weak self] in self?.refreshOperatorContext() }
+        conversation.approveDecision = { [weak self] approval, approve in
+            guard let self, let identity = self.identity, let keyID = identity.approvalKeyID,
+                  identity.oauthClientID != nil else { throw APIError(status: 403, code: "approval_sign_in_required") }
+            let epoch = self.companyEpoch
+            let challenge: ApprovalChallenge = try await self.api.post("api/v1/approvals/\(approval.id)/challenge",
+                body: ["decision": approve ? "approve" : "deny"], token: self.auth.token())
+            try challenge.validate(approvalID: approval.id, approve: approve, company: identity.tenantID, user: identity.userID)
+            let signature = try await ApprovalKey.sign(challenge.message, keyID: keyID)
+            guard epoch == self.companyEpoch else { throw CancellationError() }
+            let _: [String: JSONValue] = try await self.api.post("api/v1/approvals/\(approval.id)/\(approve ? "approve" : "deny")",
+                body: ["challenge_id":challenge.challengeID,"signature":signature], token: self.auth.token())
+        }
         SessionCommands.model = self
         SessionCommands.startRouter.suspend()
         CompanionConnection.removeAbandonedOutboxes()
@@ -100,7 +117,8 @@ final class CompanionModel {
             }
         }
     }
-    func enterMeeting() { destination = .conversation; meetingMode = true }
+    func enterMeeting() { conversation.disconnect(); destination = .conversation; meetingMode = true }
+    func prepareConversation() { if session.isOpen { end(reason: "conversation") }; meetingMode = false }
     func leaveMeeting() { end(reason: "leave_meeting"); meetingMode = false }
     private func startFromShortcut() {
         guard !busy, !switchingCompany else { return }
@@ -119,6 +137,9 @@ final class CompanionModel {
         selectedCompany = memberships.first(where: { $0.tenantID == login.tenantID })?.tenantName ?? login.tenantSlug
         password = ""
         screen = .room
+        conversation.configure(company: login.tenantID, user: login.userID)
+        conversation.nativeApprovalsAvailable = login.oauthClientID != nil && login.approvalKeyID != nil
+            && ["owner", "admin"].contains(login.role)
         refreshOperatorContext()
     }
     func refreshOperatorContext() {
@@ -155,6 +176,7 @@ final class CompanionModel {
     func switchCompany(to membership: CompanyMembership) {
         guard !busy, !switchingCompany, membership.isActive,
               let original = identity, membership.tenantID != original.tenantID else { return }
+        conversation.clearVisibleScope()
         end(reason: "company_switch")
         companyEpoch = UUID(); let epoch = companyEpoch
         contextTask?.cancel(); operatorProjection.clear(); messageDraft = ""
@@ -181,6 +203,28 @@ final class CompanionModel {
     }
     var currentCompanyID: String? { identity?.tenantID }
 
+    func signInWithBrowser() {
+        guard !busy else { return }
+        conversation.handleInterruption()
+        if session.isOpen { pause(reason: "sign_in") }
+        busy = true; error = nil; let epoch = companyEpoch
+        operation = Task {
+            defer { if epoch == companyEpoch { busy = false } }
+            do {
+                let response = try await browserSignIn.signIn(api: api)
+                guard epoch == companyEpoch else { return }
+                if let identity, identity.tenantID != response.tenantID || identity.userID != response.userID {
+                    throw APIError(status: 0, code: "company_mismatch")
+                }
+                try await auth.store(response)
+                guard epoch == companyEpoch else { return }
+                acceptIdentity(response)
+            } catch {
+                guard epoch == companyEpoch else { return }
+                self.error = "AMOS sign-in was cancelled or could not finish. No decision was approved. Try again, or use email sign-in for meetings."
+            }
+        }
+    }
     func signIn() {
         guard !busy else { return }
         guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !password.isEmpty else {
@@ -222,6 +266,7 @@ final class CompanionModel {
         }
     }
     func signOut() {
+        browserSignIn.cancel(); conversation.disconnect(clearSaved: true)
         companyEpoch = UUID(); contextTask?.cancel(); operatorProjection.clear()
         messageDraft = ""; destination = .conversation; meetingMode = false; switchingCompany = false; busy = false
         end(reason: "sign_out")
@@ -549,6 +594,12 @@ final class CompanionModel {
         }
     }
     func checkDeviceHealth() {
+        if conversation.microphoneActive {
+            let thermal = ProcessInfo.processInfo.thermalState
+            if thermal == .serious || thermal == .critical {
+                conversation.handleInterruption(); conversation.error = "This iPhone needs to cool down. Resume the microphone when it is ready."
+            }
+        }
         guard session.isOpen else { return }
         let state = ProcessInfo.processInfo.thermalState
         if state == .serious || state == .critical {

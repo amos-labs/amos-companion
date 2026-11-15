@@ -6,8 +6,12 @@ private final class StubRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var stubs: [String: (Int, Data)] = [:]
     private var requests: [String: URLRequest] = [:]
+    private var paths: [String: [String: (Int, Data)]] = [:]
     func set(host: String, status: Int, data: Data) {
         lock.lock(); defer { lock.unlock() }; stubs[host] = (status, data)
+    }
+    func set(host: String, path: String, status: Int, data: Data) {
+        lock.lock(); defer { lock.unlock() }; paths[host, default: [:]][path] = (status, data)
     }
     func receive(_ request: URLRequest) -> (Int, Data) {
         lock.lock(); defer { lock.unlock() }
@@ -24,7 +28,7 @@ private final class StubRegistry: @unchecked Sendable {
             recorded.httpBody = body
         }
         requests[host] = recorded
-        return stubs[host] ?? (500, Data())
+        return paths[host]?[request.url!.path] ?? stubs[host] ?? (500, Data())
     }
     func request(host: String) -> URLRequest? {
         lock.lock(); defer { lock.unlock() }; return requests[host]
@@ -138,5 +142,46 @@ extension PlatformRequestTests {
         do { _ = try await auth.switchCompany(to: original.tenants[1]); XCTFail("Wrong target accepted") }
         catch let error as APIError { XCTAssertEqual(error.code, "company_mismatch") }
         XCTAssertEqual(try storage.read()?.response.tenantID, "company-a")
+    }
+}
+
+extension PlatformRequestTests {
+    func testConversationCreateUsesFrozenBodyAndDoesNotRequireMeetingExpiry() async throws {
+        let host = "conversation.test.invalid", id = UUID().uuidString
+        let json: [String: Any] = ["session_id":id,"mode":"conversation","model":"included",
+            "websocket_path":"/api/v1/companion/sessions/\(id)/events","voice":true,
+            "speech_path":"/api/v1/companion/sessions/\(id)/responses/{response_id}/speech"]
+        StubRegistry.shared.set(host: host, status: 201, data: try JSONSerialization.data(withJSONObject: json))
+        let response = try await client(host).conversationSession(token: "disposable")
+        XCTAssertEqual(response.mode, "conversation")
+        let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
+        let body = try XCTUnwrap(request.httpBody)
+        XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: body), ["mode":"conversation"])
+    }
+    func testOAuthRefreshUsesOAuthEndpointAndPreservesCompanyPinAndKeyID() async throws {
+        let host = "oauth-refresh.test.invalid"
+        var original = accountFixture(company: "company-a", user: "user-a", refresh: "old")
+        original.oauthClientID = "public-client"; original.approvalKeyID = "device-key-id"
+        StubRegistry.shared.set(host: host, path: "/oauth/token", status: 200,
+            data: Data(#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}"#.utf8))
+        let companies: [String:Any] = ["current_tenant_id":"company-a","tenants":try JSONSerialization.jsonObject(with: JSONEncoder().encode(original.tenants))]
+        StubRegistry.shared.set(host: host, path: "/oauth/tenants", status: 200, data: try JSONSerialization.data(withJSONObject: companies))
+        let storage = MemoryLoginStorage(), auth = CompanyAuth(api: client(host), storage: MemoryLoginStorage())
+        _ = storage
+        try await auth.store(original)
+        let token = try await auth.token(force: true)
+        XCTAssertEqual(token, "new-access")
+        let restored = try await auth.restore()
+        XCTAssertEqual(restored?.tenantID, "company-a")
+        XCTAssertEqual(restored?.approvalKeyID, "device-key-id")
+        XCTAssertEqual(restored?.oauthClientID, "public-client")
+    }
+    func testDownloadRejectsUntrustedPathBeforeSendingBearer() async {
+        do {
+            _ = try await client("unsafe-path.test.invalid").protectedData(path: "https://other.example/file", token: "disposable")
+            XCTFail("Unsafe path accepted")
+        } catch let error as APIError { XCTAssertEqual(error.code, "unsafe_path") }
+        catch { XCTFail("Unexpected error") }
+        XCTAssertNil(StubRegistry.shared.request(host: "unsafe-path.test.invalid"))
     }
 }

@@ -28,44 +28,7 @@ struct CompanionHomeView: View {
 
 struct ConversationView: View {
     @Bindable var model: CompanionModel
-    var body: some View {
-        NavigationStack {
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(spacing: 20) {
-                Button { model.destination = .account } label: {
-                    Label(model.selectedCompany, systemImage: "building.2").font(.subheadline)
-                }.padding(.top, 12)
-                Spacer(minLength: 8)
-                SessionOrb(word: "Start").frame(height: 220).scaleEffect(0.78)
-                Text("Your AMOS assistant").font(.system(size: 29, weight: .medium))
-                Text("Conversation is being prepared for your company. You can use Meeting mode today.")
-                    .foregroundStyle(AmosTheme.secondary).multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-                Button { model.enterMeeting() } label: {
-                    Label("Open Meeting mode", systemImage: "mic")
-                }.buttonStyle(MintButtonStyle()).padding(.horizontal, 28)
-                    .disabled(model.switchingCompany)
-                Spacer(minLength: 8)
-                VStack(alignment: .leading, spacing: 10) {
-                    TextField("Write a message", text: $model.messageDraft, axis: .vertical)
-                        .lineLimit(1...4).padding(16)
-                        .background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 18))
-                        .accessibilityIdentifier("conversationDraft")
-                    HStack {
-                        Text("Messages aren’t available yet. Drafts stay on this screen.")
-                            .font(.footnote).foregroundStyle(AmosTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button { } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
-                            .disabled(true).accessibilityLabel("Send message, not available yet")
-                    }
-                }.padding(.horizontal, 24).padding(.bottom, 12)
-                    }.frame(maxWidth: .infinity).frame(minHeight: geometry.size.height)
-                }.scrollDismissesKeyboard(.interactively).background(AmosBackdrop())
-            }.navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
-        }
-    }
+    var body: some View { LiveConversationView(parent: model, model: model.conversation) }
 }
 
 struct WorkView: View {
@@ -178,7 +141,15 @@ struct AccountView: View {
                             }
                         }.disabled(model.busy || model.switchingCompany)
                     }
+                    if let id = model.currentCompanyID {
+                        LabeledContent("Company ID") { Text(id).font(.caption).textSelection(.enabled) }
+                    }
                     Text("Switching ends the current meeting and clears its cards, drafts, and work status.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Secure decisions") {
+                    Button("Enable or reconnect secure approvals") { model.signInWithBrowser() }.disabled(model.busy)
+                    Text("Choose the current company during browser consent. Face ID or your passcode protects the approval key.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Privacy") {

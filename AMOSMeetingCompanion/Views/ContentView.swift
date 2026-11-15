@@ -34,6 +34,10 @@ struct SignInView: View {
                 Text("Sign in with your AMOS company account.")
                     .font(.system(size: 15)).foregroundStyle(AmosTheme.secondary)
                     .padding(.top, 18).padding(.bottom, 38)
+                Button("Sign in with AMOS") { model.signInWithBrowser() }
+                    .buttonStyle(MintButtonStyle()).disabled(model.busy).padding(.bottom, 18)
+                Text("Browser sign-in enables secure, Face ID protected approvals. Or use email below.")
+                    .font(.footnote).foregroundStyle(AmosTheme.secondary).padding(.bottom, 24)
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("Email").font(.system(size: 13, weight: .medium)).foregroundStyle(AmosTheme.secondary)

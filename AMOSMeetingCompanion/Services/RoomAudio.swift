@@ -89,6 +89,17 @@ final class RoomAudio {
     private var hasTap = false
     private var epoch = UUID()
 
+    func startPlaybackOnlyIfNeeded(microphoneActive: Bool) throws {
+        if !microphoneActive { try startPlaybackOnly() }
+    }
+    func startPlaybackOnly() throws {
+        if engine.isRunning { return }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default)
+        try session.setActive(true)
+        engine.prepare(); try engine.start()
+    }
+
     func prepare() async throws {
         let microphone = await AVAudioApplication.requestRecordPermission()
         guard microphone else { throw RoomAudioError.microphone }
