@@ -13,24 +13,30 @@ Implements the app-side November 13–14 frozen contract in the updated iPhone b
 - Markdown display cards and bounded inline HTML using the frozen `sandboxed_frame` contract. The ephemeral WKWebView disables JavaScript, blocks network content/navigation, has no native bridge, and applies a restrictive CSP. Clearing a displayed card dismisses its viewer.
 - Real company operator context, existing workflow web configuration, Work cards, and explicit Account company switching. Old requests, audio, cards, and shares are invalidated when scope changes. Account exposes a copyable Company ID for rollout diagnosis.
 
-## Current live acceptance blocker
+## Production rollout and live acceptance
 
-On November 14 the user tested build 10 against `https://app.amoslabs.com`. Sending produced the app alert “Conversation is not enabled for this company. Meeting mode is still available.” The app currently maps session-create HTTP 404 to that message, so the alert alone does not distinguish the tenant gate from a missing/stale route. The user confirms that the intended workspace is AMOS Labs. A similar displayed name is not proof of a different workspace, and the app must not silently switch companies.
+The November 14 phone test returned the app's company-disabled alert. Reading the sanitized app log confirmed the active company ID as `c0df3e4f-69a0-4840-ae51-3e2e9221cefe`; the deployment at that time enabled only `426b4297-73f3-45df-936a-dee3c263fa1b`. The app maps session-create HTTP 404 to that alert, so a response body is still needed if the problem persists.
 
-The successful backend deployment run `43641183625` (revision `299432d…`) sets:
+On November 15 the backend developer reported adding the phone's company. Successful deployment run `43744025972`, revision `66ce258567e4bb0e81076ea2a63cab1a836f6bba`, confirms both IDs in the rendered task definition:
 
 ```
 AMOS__ASSISTANT__ENABLED=true
-AMOS__ASSISTANT__TENANT_IDS=426b4297-73f3-45df-936a-dee3c263fa1b
+AMOS__ASSISTANT__TENANT_IDS=426b4297-73f3-45df-936a-dee3c263fa1b,c0df3e4f-69a0-4840-ae51-3e2e9221cefe
 ```
 
-In the reviewed source, session-create returns `404 not_found` with “Conversation mode is not available for this company.” when the authenticated tenant UUID is absent from that allowlist. Confirm the failing response code/body as well as the UUID before treating the gate as the confirmed root cause. The phone's actual UUID is still awaiting confirmation through Account or the sanitized Debug log. If the IDs differ, the backend team must verify the intended workspace and enable its correct UUID. If they match, investigate runtime configuration/routing and the failing authenticated session request. Do not broaden the allowlist or bypass authorization in the client. No backend setting was changed.
+The configuration mismatch has been addressed in a successful deployment. Authenticated session creation and an actual reply on the phone still require a fresh test; deployment success is not app acceptance. No backend setting was changed by this app work.
+
+## Optional spoken-clip input, November 15
+
+Reviewed `/api/v1/companion/sessions/{session_id}/spoken` in backend revision `66ce258…`. This is an optional alternative to on-device transcription, not a required change to `message.send`. The app continues to send on-device transcripts and does not upload raw speech clips.
+
+A future audio-input implementation must send an authenticated POST with raw 24 kHz mono signed-16-bit little-endian PCM (no WAV header), up to 2,880,000 bytes / 60 seconds. Required headers are `x-sample-rate: 24000`, `x-channels: 1`, and `x-encoding: pcm_s16le`. The route requires an active owned Conversation session and the same company rollout gate. It returns 202 with `{heard: true, text}` when a turn starts, or 200 with `{heard: false, sentence}` when no speech is recognized; invalid audio returns 422 `bad_audio`. A successful clip already starts the turn, so sending its returned transcript again would duplicate the request. The backend source says the raw clip is not retained. This route has not been integrated or live-tested by the iPhone app.
 
 ## Verification
 
 The 58-test suite covers request bodies/headers, sequence replay, no automatic user-message resend, live events without sequence numbers, late-response isolation, rejection handling, scoped checkpoint storage, structured events, approval challenge identity/decision/expiry binding, HTML contract limits, and existing Meeting/audio/auth behavior. Tests use fake transports or disposable storage where appropriate; these are contract checks, not production service acceptance.
 
-Simulator tests and signed iPhone/archive compilation have passed during integration. The development build was installed on the connected iPhone, but the current production Conversation test is blocked as described above. Secure browser consent/Face ID decisions, a real streamed reply and interruption, file transfers, rendered backend HTML, company-switch/relaunch isolation, and hardware audio/screen mirroring still require live acceptance after session creation works. No TestFlight upload was performed.
+Simulator tests and signed iPhone/archive compilation have passed during integration. The development build was installed on the connected iPhone, and the previous rollout mismatch has since been corrected in the backend deployment. The production Conversation retry remains pending. Secure browser consent/Face ID decisions, a real streamed reply and interruption, file transfers, rendered backend HTML, company-switch/relaunch isolation, and hardware audio/screen mirroring still require live acceptance after session creation works. No TestFlight upload was performed.
 
 ## Remaining scope
 
@@ -41,4 +47,4 @@ Native Mission decision answering, remote APNs notifications, an independent TV/
 - [Updated iPhone brief](https://claude.ai/artifact/WA6bsgYF9K6kerBHnvFRNL#0bb15df4-3449)
 - [Platform overview](https://claude.ai/artifact/1oEyLhD4MmZaQybkLbZdzZ#4e54b658-32a7)
 - Backend `src/routes/companion.rs`, `src/services/assistant.rs`, `src/services/assistant_live.rs`, `src/services/assistant_files.rs`, `src/routes/approvals.rs`, and `src/oauth/mod.rs` at the reviewed revision.
-- [Deployment run](https://github.com/amos-labs/amos-managed-platform/actions/runs/43641183625).
+- [Expanded-allowlist deployment](https://github.com/amos-labs/amos-managed-platform/actions/runs/43744025972).

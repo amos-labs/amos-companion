@@ -6,7 +6,7 @@ Native iPhone app, iOS 26. Version 0.3.0 (10), Conversation integration review b
 
 ## Current development slice
 
-Conversation now implements the November 14 contract: typed messages, streamed replies, voice, scoped replay, files, display cards, and browser-consented signed approvals. Work and Account retain real company context and explicit switching. The current live phone test is blocked by the backend Conversation company gate, so this is not fully accepted for a demo. See [integration scope, verification, and the rollout blocker](docs/CONVERSATION_FOUNDATION.md).
+Conversation now implements the November 14 contract: typed messages, streamed replies, voice, scoped replay, files, display cards, and browser-consented signed approvals. Work and Account retain real company context and explicit switching. The backend company allowlist was corrected on November 15; a fresh live phone test is pending, so this is not fully accepted for a demo. See [integration scope, verification, and the rollout blocker](docs/CONVERSATION_FOUNDATION.md).
 
 ## Run
 

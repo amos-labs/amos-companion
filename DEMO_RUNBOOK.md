@@ -1,6 +1,6 @@
 # Conversation acceptance — build 0.3.0 (10)
 
-Current status: production session creation returned the company rollout error on the user's intended AMOS Labs workspace. Do not present Conversation as verified until that gate is resolved. Compare Account → Company ID with the deployed allowlist documented in [integration notes](docs/CONVERSATION_FOUNDATION.md).
+Current status: the backend redeployed successfully on November 15 with the phone's confirmed company ID in the Conversation allowlist. A fresh session/reply test is pending. Do not present Conversation as verified until it passes the live checks below. See [integration notes](docs/CONVERSATION_FOUNDATION.md).
 
 After backend resolution:
 
