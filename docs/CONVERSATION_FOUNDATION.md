@@ -24,7 +24,9 @@ AMOS__ASSISTANT__ENABLED=true
 AMOS__ASSISTANT__TENANT_IDS=426b4297-73f3-45df-936a-dee3c263fa1b,c0df3e4f-69a0-4840-ae51-3e2e9221cefe
 ```
 
-The configuration mismatch has been addressed in a successful deployment. Authenticated session creation and an actual reply on the phone still require a fresh test; deployment success is not app acceptance. No backend setting was changed by this app work.
+The configuration mismatch has been addressed in a successful deployment. On November 15 the user reported a waiting screen; device inventory then showed that build 9 was installed, rather than the Conversation-enabled build 10. Build 9 intentionally had no live Conversation messaging. A newly compiled Debug build 10 was successfully installed again. After reinstalling build 10, the user repeated the “Say hello in one sentence” test and confirmed “AMOS replies now.” This establishes a successful authenticated Conversation request/reply on the physical phone. It does not establish all voice, approval, file, or reconnect acceptance checks. No backend setting was changed by this app work.
+
+Debug diagnostics now record connection stages (session request/creation, socket opening/resume, message-frame send, event decode failures), numeric transport codes, and restored-state flags without message text or credentials. Saved conversation content was not copied.
 
 ## Optional spoken-clip input, November 15
 
@@ -36,7 +38,7 @@ A future audio-input implementation must send an authenticated POST with raw 24 
 
 The 58-test suite covers request bodies/headers, sequence replay, no automatic user-message resend, live events without sequence numbers, late-response isolation, rejection handling, scoped checkpoint storage, structured events, approval challenge identity/decision/expiry binding, HTML contract limits, and existing Meeting/audio/auth behavior. Tests use fake transports or disposable storage where appropriate; these are contract checks, not production service acceptance.
 
-Simulator tests and signed iPhone/archive compilation have passed during integration. The development build was installed on the connected iPhone, and the previous rollout mismatch has since been corrected in the backend deployment. The production Conversation retry remains pending. Secure browser consent/Face ID decisions, a real streamed reply and interruption, file transfers, rendered backend HTML, company-switch/relaunch isolation, and hardware audio/screen mirroring still require live acceptance after session creation works. No TestFlight upload was performed.
+Simulator tests and signed iPhone/archive compilation have passed during integration. The development build was installed on the connected iPhone, and the previous rollout mismatch has since been corrected in the backend deployment. After reinstalling build 10, the user confirmed a successful production Conversation reply. Secure browser consent/Face ID decisions, a real streamed reply and interruption, file transfers, rendered backend HTML, company-switch/relaunch isolation, and hardware audio/screen mirroring still require live acceptance after session creation works. The November 15 diagnostic additions compile for iPhone and signed Release; the updated archive passes deep/strict signature verification. Re-running the tests on two simulators failed during test-host startup (RPC timeout/deadlock), before tests executed; the 58 passing results above are from November 14, not those failed reruns. No TestFlight upload was performed.
 
 ## Remaining scope
 

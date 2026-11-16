@@ -89,6 +89,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 session = saved.session; state = saved.state; presentation = saved.presentation ?? PresentationState()
                 if state.sending { state.sending = false; state.notice = "Your last message was not confirmed. Reconnect before sending it again." }
             }
+            #if DEBUG
+            startupDiagnostic("AMOS conversation restored: session=\(session != nil) cursor=\(state.lastServerSeq) busy=\(state.isBusy)")
+            #endif
         } catch { self.error = "The saved conversation could not be opened. Start a new conversation." }
     }
     func disconnect(clearSaved: Bool = false) {
@@ -102,6 +105,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     func newConversation() { store.remove(host: api.baseURL.absoluteString, company: company, user: user); disconnect(); session = nil; state = ConversationState(); heardAudio = []; ignoredResponses = [] }
     func connect(voice: Bool = false) async {
+        #if DEBUG
+        startupDiagnostic("AMOS conversation connect requested: starting=\(starting) scoped=\(!company.isEmpty) savedSession=\(session != nil)")
+        #endif
         guard !starting, !company.isEmpty else { return }
         let currentEpoch = epoch
         starting = true; error = nil
@@ -109,12 +115,18 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         do {
             if session == nil {
                 let created: ConversationSession
+                #if DEBUG
+                startupDiagnostic("AMOS conversation: requesting session")
+                #endif
                 do { created = try await api.conversationSession(token: token(false)) }
                 catch let e as APIError where e.status == 401 { created = try await api.conversationSession(token: token(true)) }
                 guard epoch == currentEpoch else { return }
                 guard created.mode == "conversation", PlatformClient.socketURL(base: api.baseURL, path: created.websocketPath, sessionID: created.sessionID) != nil else {
                     throw APIError(status: 0, code: "invalid_socket_path")
                 }
+                #if DEBUG
+                startupDiagnostic("AMOS conversation: session created")
+                #endif
                 session = created; persist()
             }
             guard let session, epoch == currentEpoch else { return }
@@ -165,6 +177,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
     func send(_ text: String, interrupting: Bool = false) async {
+        #if DEBUG
+        startupDiagnostic("AMOS conversation send requested: connected=\(connected) busy=\(state.isBusy) starting=\(starting) transfer=\(transferBusy)")
+        #endif
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 8000, !transferBusy, !state.isBusy || interrupting else { return }
         let currentEpoch = epoch
@@ -174,7 +189,13 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if let interruptionTask { await interruptionTask.value }
         guard epoch == currentEpoch, connected else { return }
         state.submitted(text); persist()
-        do { try await connection?.send("message.send", ["text": .string(text)]) }
+        do {
+            guard let connection else { throw APIError(status: 0, code: "not_connected") }
+            try await connection.send("message.send", ["text": .string(text)])
+            #if DEBUG
+            startupDiagnostic("AMOS conversation: message frame sent")
+            #endif
+        }
         catch { state.sending = false; state.notice = "Delivery was not confirmed. AMOS will not resend this message automatically."; persist() }
     }
     func toggleMicrophone() async {

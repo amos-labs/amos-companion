@@ -30,12 +30,21 @@ final class ConversationConnection {
         var refresh = false
         while !closed, !Task.isCancelled {
             do {
+                #if DEBUG
+                startupDiagnostic("AMOS conversation socket: obtaining access, attempt=\(attempts + 1)")
+                #endif
                 let bearer = try await token(refresh); refresh = false
                 try Task.checkCancellation()
                 let socket = try factory(bearer); self.socket = socket
+                #if DEBUG
+                startupDiagnostic("AMOS conversation socket: opening")
+                #endif
                 try await socket.open(); try Task.checkCancellation()
                 connected = true
                 try await send("session.resume", ["last_server_seq": .number(Double(cursor())), "speak": .bool(speak())])
+                #if DEBUG
+                startupDiagnostic("AMOS conversation socket: resume sent")
+                #endif
                 onConnection?(true)
                 attempts = 0
                 heartbeat = Task { [weak self] in
@@ -48,11 +57,19 @@ final class ConversationConnection {
                 }
                 while !closed, !Task.isCancelled {
                     let data = try await socket.receive()
-                    if let event = try? JSONDecoder().decode(ConversationEvent.self, from: data) { onEvent?(event) }
+                    do { onEvent?(try JSONDecoder().decode(ConversationEvent.self, from: data)) }
+                    catch {
+                        #if DEBUG
+                        startupDiagnostic("AMOS conversation socket: undecodable event, bytes=\(data.count)")
+                        #endif
+                    }
                 }
             } catch {
                 guard !closed, !Task.isCancelled else { return }
                 let status = socket?.statusCode ?? (error as? APIError)?.status ?? 0
+                #if DEBUG
+                startupDiagnostic("AMOS conversation socket: failure status=\(status) transportCode=\((error as NSError).code)")
+                #endif
                 connected = false; onConnection?(false); heartbeat?.cancel(); socket?.close(); socket = nil
                 attempts += 1
                 if status == 401 { refresh = true }

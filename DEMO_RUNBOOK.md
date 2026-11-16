@@ -1,6 +1,6 @@
 # Conversation acceptance — build 0.3.0 (10)
 
-Current status: the backend redeployed successfully on November 15 with the phone's confirmed company ID in the Conversation allowlist. A fresh session/reply test is pending. Do not present Conversation as verified until it passes the live checks below. See [integration notes](docs/CONVERSATION_FOUNDATION.md).
+Current status: the backend redeployed successfully on November 15 with the phone's confirmed company ID in the Conversation allowlist. The phone was subsequently found running build 9; after build 10 was reinstalled, the user confirmed “AMOS replies now” for the test message. Basic live Conversation request/reply is verified. The remaining live checks below are still pending. See [integration notes](docs/CONVERSATION_FOUNDATION.md).
 
 After backend resolution:
 

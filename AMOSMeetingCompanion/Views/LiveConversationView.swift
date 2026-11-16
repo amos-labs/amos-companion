@@ -119,6 +119,10 @@ struct LiveConversationView: View {
                         .disabled(model.state.isBusy || model.starting || model.transferBusy || parent.messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parent.messageDraft.count > 8000)
                 }.padding(.horizontal, 20).padding(.bottom, 12)
                 if parent.messageDraft.count > 8000 { Text("Messages can contain up to 8,000 characters.").font(.caption).foregroundStyle(AmosTheme.orange) }
+            }.onAppear {
+                #if DEBUG
+                startupDiagnostic("AMOS Conversation view: busy=\(model.state.isBusy) starting=\(model.starting) connected=\(model.connected)")
+                #endif
             }.background(AmosBackdrop()).navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
                 .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf,.image,.plainText,.commaSeparatedText,.html,UTType(filenameExtension: "xls")!,UTType(filenameExtension: "ods")!, UTType(filenameExtension: "docx")!, UTType(filenameExtension: "xlsx")!]) { result in
                     if case .success(let url) = result { Task { await model.attach(url) } }
