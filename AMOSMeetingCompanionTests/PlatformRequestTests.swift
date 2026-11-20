@@ -68,4 +68,57 @@ final class PlatformRequestTests: XCTestCase {
         XCTAssertEqual(request.url?.path, "/api/v1/companion/sessions")
         XCTAssertNil(request.url?.query)
     }
+
+    func testCodingListUsesAuthenticatedGETWithoutOpeningMeeting() async throws {
+        let host = "coding-list.test.invalid"
+        StubRegistry.shared.set(host: host, status: 200,
+            data: Data(#"{"jobs":[{"id":"012345abcdef","title":"Fix the parser","provider":"amos-local","status":"running"}]}"#.utf8))
+        let jobs = try await client(host).codingJobs(accessToken: "test-only-token")
+        XCTAssertEqual(jobs.count, 1)
+        XCTAssertEqual(jobs[0].providerLabel, "Home Qwen")
+        let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/api/v1/coding-jobs")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-only-token")
+        XCTAssertNil(request.httpBody)
+    }
+
+    func testCodingReviewDecodesPlainPatchAndChecks() async throws {
+        let host = "coding-detail.test.invalid"
+        StubRegistry.shared.set(host: host, status: 200,
+            data: Data(#"{"id":"012345abcdef","title":"Fix","provider":"amos-qwen","status":"completed","summary":"Checked the parser","checks":[{"command":"python -m unittest","status":"passed"}],"patch":"--- a/parser.py\n+++ b/parser.py\n+fixed"}"#.utf8))
+        let job = try await client(host).codingJob(id: "012345abcdef", accessToken: "test-only-token")
+        XCTAssertEqual(job.providerLabel, "AMOS Intelligence")
+        XCTAssertEqual(job.checks.first?.status, "passed")
+        XCTAssertEqual(job.patch, "--- a/parser.py\n+++ b/parser.py\n+fixed")
+        XCTAssertEqual(StubRegistry.shared.request(host: host)?.url?.path, "/api/v1/coding-jobs/012345abcdef")
+    }
+
+    func testCodingReviewRejectsPathTraversalBeforeRequest() async throws {
+        let host = "coding-path.test.invalid"
+        do {
+            _ = try await client(host).codingJob(id: "../auth/login", accessToken: "test-only-token")
+            XCTFail("Expected invalid identifier")
+        } catch let failure as APIError { XCTAssertEqual(failure.code, "invalid_job_id") }
+        XCTAssertNil(StubRegistry.shared.request(host: host))
+    }
+
+    func testCodingReviewPreservesForbiddenAndDoesNotDecodePrivateContent() async throws {
+        let host = "coding-denied.test.invalid"
+        StubRegistry.shared.set(host: host, status: 403, data: Data(#"{"code":"forbidden"}"#.utf8))
+        do {
+            _ = try await client(host).codingJob(id: "012345abcdef", accessToken: "test-only-token")
+            XCTFail("Expected rejected review")
+        } catch let failure as APIError { XCTAssertEqual(failure.status, 403) }
+    }
+
+    func testCodingReviewRejectsMismatchedResponseIdentity() async throws {
+        let host = "coding-mismatch.test.invalid"
+        StubRegistry.shared.set(host: host, status: 200,
+            data: Data(#"{"id":"111111111111","title":"Other","provider":"amos-local","status":"queued","summary":"","checks":[],"patch":null}"#.utf8))
+        do {
+            _ = try await client(host).codingJob(id: "012345abcdef", accessToken: "test-only-token")
+            XCTFail("Expected a mismatched response rejection")
+        } catch let failure as APIError { XCTAssertEqual(failure.code, "invalid_job_response") }
+    }
 }

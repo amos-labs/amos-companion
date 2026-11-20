@@ -1,0 +1,74 @@
+name: iOS simulator
+
+on:
+  pull_request:
+    paths:
+      - "AMOSMeetingCompanion/**"
+      - "AMOSMeetingCompanionTests/**"
+      - "AMOSMeetingCompanion.xcodeproj/**"
+      - "CompanionWidget/**"
+      - "Configuration/**"
+      - ".github/workflows/ios-simulator.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: Build and test (Xcode 26)
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Select an available iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 - <<'PY'
+          import json, os, subprocess
+          inventory = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
+          candidates = []
+          for runtime, devices in inventory["devices"].items():
+              if ".iOS-26-" not in runtime:
+                  continue
+              version = tuple(map(int, runtime.rsplit("iOS-", 1)[1].split("-")))
+              for device in devices:
+                  if device.get("isAvailable") and device["name"].startswith("iPhone"):
+                      candidates.append((version, device["name"], device))
+          if not candidates:
+              raise SystemExit("The runner has no available iPhone on an iOS 26 runtime")
+          _, _, device = max(candidates, key=lambda item: (item[0], item[1]))
+          print("Testing on", device["name"], device["udid"])
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write("SIMULATOR_ID=" + device["udid"] + "\n")
+          if device["state"] != "Booted":
+              subprocess.run(["xcrun", "simctl", "boot", device["udid"]], check=True)
+          subprocess.run(["xcrun", "simctl", "bootstatus", device["udid"], "-b"], check=True)
+          PY
+
+      - name: Build app and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project AMOSMeetingCompanion.xcodeproj \
+            -scheme AMOSMeetingCompanion \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath "$RUNNER_TEMP/CompanionDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/CompanionTests.xcresult" \
+            -parallel-testing-enabled NO \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            AMOS_PLATFORM_URL=https://ci.invalid

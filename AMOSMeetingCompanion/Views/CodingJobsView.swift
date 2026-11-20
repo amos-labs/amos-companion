@@ -1,0 +1,120 @@
+import SwiftUI
+
+struct CodingJobsView: View {
+    let model: CompanionModel
+    @State private var jobs: [CodingJobSummary] = []
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Review coding jobs shared from your computer. No meeting or microphone is needed.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if loading && jobs.isEmpty { ProgressView("Loading jobs…") }
+                if let error { Section { Text(error).foregroundStyle(.red) } }
+                if !loading && jobs.isEmpty && error == nil {
+                    ContentUnavailableView("No coding jobs yet", systemImage: "chevron.left.forwardslash.chevron.right",
+                        description: Text("Connect phone review in AMOS on your computer, then sync a job to this account and company."))
+                }
+                ForEach(jobs) { job in
+                    NavigationLink {
+                        CodingJobDetailView(model: model, id: job.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(job.title).font(.headline).lineLimit(3)
+                            Text("\(job.providerLabel) · \(job.status)").font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 5)
+                    }
+                }
+            }
+            .navigationTitle("Coding")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(loading)
+            } }
+            .refreshable { await refresh() }
+            .task { await refresh() }
+        }
+    }
+
+    @MainActor private func refresh() async {
+        guard !loading else { return }
+        loading = true; error = nil
+        defer { loading = false }
+        do { jobs = try await model.codingJobs() }
+        catch is CancellationError { }
+        catch { self.error = codingReviewError(error) }
+    }
+}
+
+private struct CodingJobDetailView: View {
+    let model: CompanionModel
+    let id: String
+    @State private var review: CodingJobReview?
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if loading && review == nil { ProgressView("Loading review…") }
+            if let error { Section { Text(error).foregroundStyle(.red) } }
+            if let review {
+                Section {
+                    Text(review.title).font(.headline).textSelection(.enabled)
+                    LabeledContent("Provider", value: review.providerLabel)
+                    LabeledContent("Status", value: review.status)
+                }
+                Section("Summary") { Text(review.summary.isEmpty ? "No summary yet." : review.summary).textSelection(.enabled) }
+                Section("Checks") {
+                    if review.checks.isEmpty { Text("No check results recorded.").foregroundStyle(.secondary) }
+                    ForEach(Array(review.checks.enumerated()), id: \.offset) { _, check in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(check.command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            Text(check.status).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section("Patch") {
+                    if let patch = review.patch, !patch.isEmpty {
+                        ScrollView(.horizontal) {
+                            Text(verbatim: patch).font(.system(.caption2, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
+                        }
+                    } else {
+                        Text("No patch was shared for this job. Review any local changes on the computer.").foregroundStyle(.secondary)
+                    }
+                }
+                Section { Text("This is the last synced review. Refresh after the computer syncs new progress. Reviewing here does not merge or publish changes.").font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle("Job review").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) {
+            Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(loading)
+        } }
+        .refreshable { await refresh() }
+        .task(id: id) { await refresh() }
+    }
+
+    @MainActor private func refresh() async {
+        guard !loading else { return }
+        loading = true; error = nil
+        defer { loading = false }
+        do { review = try await model.codingJob(id: id) }
+        catch is CancellationError { }
+        catch { self.error = codingReviewError(error) }
+    }
+}
+
+private func codingReviewError(_ error: Error) -> String {
+    if let failure = error as? APIError {
+        switch failure.status {
+        case 401: return "Your AMOS sign-in expired. Sign out and sign in again."
+        case 403: return "This account cannot access this coding review."
+        case 404: return "This review is unavailable. It may not have synced to this company yet."
+        default: break
+        }
+    }
+    return "Could not load the coding review. Check your connection and try again."
+}
