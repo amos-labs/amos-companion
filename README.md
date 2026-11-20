@@ -110,12 +110,13 @@ Empty, loading, unavailable and authorization-error states are explicit. These
 routes must be deployed on the platform before live review works.
 
 Five request-contract tests cover listing, detail decoding, invalid identifiers,
-denied access and mismatched response identifiers. On the development Mac without
-full Xcode, the API sources typechecked and all seven request assertion groups
-(including the two existing ones) passed in an isolated Foundation runner with
-mocked transport. App Swift sources parsed, but an iOS build, XCTest run, simulator
-UI and physical-device acceptance remain pending. No new TestFlight build was
-uploaded.
+denied access and mismatched response identifiers. The
+[initial simulator verification](https://github.com/amos-labs/amos-companion/actions/runs/44815935509)
+built the app and widget and passed all 41 XCTest tests with zero failures using
+Xcode 26.6. Simulator tests verify build compatibility and the mocked API contract;
+they do not establish live account synchronization, physical-phone interaction,
+or microphone and audio behavior. Those require separate device acceptance.
+Simulator CI does not distribute a TestFlight build.
 
 Pull requests that change app, test or build files run `.github/workflows/ios-simulator.yml`
 on GitHub's `macos-26` runner with Xcode 26.6. The workflow chooses an installed
