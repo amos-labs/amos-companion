@@ -116,3 +116,14 @@ full Xcode, the API sources typechecked and all seven request assertion groups
 mocked transport. App Swift sources parsed, but an iOS build, XCTest run, simulator
 UI and physical-device acceptance remain pending. No new TestFlight build was
 uploaded.
+
+Pull requests that change app, test or build files run `.github/workflows/ios-simulator.yml`
+on GitHub's `macos-26` runner with Xcode 26.6. The workflow chooses an installed
+iOS 26 iPhone simulator and runs the shared `AMOSMeetingCompanion` scheme with
+ad-hoc simulator signing, retaining the existing test Keychain entitlements. It
+has read-only repository permissions, no release-signing secrets, and no archive,
+upload or deployment step. The test app's platform URL is an invalid CI-only host.
+Runner/Xcode availability follows the
+[official runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md);
+the command uses Apple's documented
+[xcodebuild test destination interface](https://developer.apple.com/library/archive/technotes/tn2339/_index.html).
