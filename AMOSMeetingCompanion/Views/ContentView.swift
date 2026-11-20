@@ -8,7 +8,11 @@ struct ContentView: View {
             switch model.screen {
             case .signIn: SignInView(model: model)
             case .companies: CompanyView(model: model)
-            case .room: RoomView(model: model)
+            case .room:
+                TabView {
+                    RoomView(model: model).tabItem { Label("Conversation", systemImage: "waveform") }
+                    CodingJobsView(model: model).tabItem { Label("Coding", systemImage: "chevron.left.forwardslash.chevron.right") }
+                }
             }
         }
         .preferredColorScheme(.dark)

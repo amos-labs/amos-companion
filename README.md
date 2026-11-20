@@ -94,3 +94,25 @@ The app consumes the current backend display.present payload (display_id, block,
 Cards are hidden on disconnect, meeting end, new session, and sign-out; a late clear for an older card does not remove the latest one. Local Hide removes only the local presentation and does not claim a backend acknowledgement. Charts, images, and file rendering are not available in this version and require additional agreed backend payloads/renderers. The screen-options UI makes this limitation explicit.
 
 All 36 tests passed, including card replacement, typed content, matching/stale/null clear, local hide, and malformed/unsupported content. The signed build 8 archive is ready for Organizer distribution. Physical TV/projector mirroring and live show/clear commands still require hardware acceptance; no screen connection is claimed from simulator testing.
+
+## Coding reviews
+
+After signing in and choosing the same company used by the desktop harness,
+open the **Coding** tab. It lists synced coding jobs and shows each job's
+provider, status, summary, check results and any opted-in patch as plain text.
+Pull to refresh or use Refresh. No meeting or microphone is needed, and this
+screen does not execute, merge or publish code.
+
+The client uses authenticated `GET /api/v1/coding-jobs` and
+`GET /api/v1/coding-jobs/{id}`. Requests reuse the existing company authentication
+and refresh flow; job identifiers must be 12 lowercase hexadecimal characters.
+Empty, loading, unavailable and authorization-error states are explicit. These
+routes must be deployed on the platform before live review works.
+
+Five request-contract tests cover listing, detail decoding, invalid identifiers,
+denied access and mismatched response identifiers. On the development Mac without
+full Xcode, the API sources typechecked and all seven request assertion groups
+(including the two existing ones) passed in an isolated Foundation runner with
+mocked transport. App Swift sources parsed, but an iOS build, XCTest run, simulator
+UI and physical-device acceptance remain pending. No new TestFlight build was
+uploaded.

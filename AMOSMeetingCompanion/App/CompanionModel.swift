@@ -155,6 +155,31 @@ final class CompanionModel {
         screen = .signIn
         Task { await auth.clear() }
     }
+    // Review uses the existing company identity, independently of meeting audio.
+    func codingJobs() async throws -> [CodingJobSummary] {
+        let expected = identity
+        guard expected != nil else { throw APIError(status: 401, code: "invalid_refresh_token") }
+        let jobs: [CodingJobSummary]
+        do { jobs = try await api.codingJobs(accessToken: auth.token()) }
+        catch let failure as APIError where failure.status == 401 {
+            jobs = try await api.codingJobs(accessToken: auth.token(force: true))
+        }
+        try Task.checkCancellation()
+        guard identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
+        return jobs
+    }
+    func codingJob(id: String) async throws -> CodingJobReview {
+        let expected = identity
+        guard expected != nil else { throw APIError(status: 401, code: "invalid_refresh_token") }
+        let job: CodingJobReview
+        do { job = try await api.codingJob(id: id, accessToken: auth.token()) }
+        catch let failure as APIError where failure.status == 401 {
+            job = try await api.codingJob(id: id, accessToken: auth.token(force: true))
+        }
+        try Task.checkCancellation()
+        guard identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
+        return job
+    }
     func start() {
         guard !session.isOpen, let identity else { return }
         sessionEpoch = UUID(); let epoch = sessionEpoch
