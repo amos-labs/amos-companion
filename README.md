@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (10), Conversation integration review build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (11), combined Conversation and Coding review build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build 11 combines the Conversation integration with the Coding review feature merged in PR #2. A single tab bar contains Conversation, Work, Coding, and Account. Coding requests use the shared refresh flow and origin guard; account/company changes invalidate in-flight requests and recreate the review screen so previous lists and details cannot remain visible. The signed archive builds and passes deep/strict signature verification. All 63 tests passed on an iOS 26.5 simulator with Xcode 26.6; real-account Coding sync and combined phone acceptance remain separate checks.
 
 Conversation now implements the November 14 contract: typed messages, streamed replies, voice, scoped replay, files, display cards, and browser-consented signed approvals. Work and Account retain real company context and explicit switching. The backend company allowlist was corrected on November 15. After reinstalling build 10 over an older build 9, the user confirmed a live Conversation reply. Broader demo acceptance is still pending. See [integration scope, verification, and the rollout blocker](docs/CONVERSATION_FOUNDATION.md).
 
@@ -37,13 +39,13 @@ In Meeting, a silent platform reply reports a voice-service problem. Conversatio
 
 The shared scheme builds the app, its Live Activity extension, and unit tests. Simulator builds use ad-hoc signing with simulator-only entitlements so Keychain works; do not disable code signing when testing sign-in. Xcode’s default DerivedData directory is suitable. If Documents file-provider metadata causes a resource-fork signing error, use a DerivedData path under /private/tmp rather than the Documents workspace. No package installation is needed. Backend URL is `AMOS_PLATFORM_URL` in the app target's build settings, expanded through `Configuration/Info.plist`; only HTTPS is accepted. The bundle identifier is `com.amoslabs.meetingcompanion`, and the extension is `.activity`.
 
-The current signed Release archive is `AMOSMeetingCompanion-0.3.0-10.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
+The current signed Release archive is `AMOSMeetingCompanion-0.3.0-11.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
 
-For TestFlight, use the matching App Store Connect app and review build 10 through Xcode Organizer before distribution. `Configuration/ExportOptions.plist` supports export of a signed archive; it does not upload automatically. No TestFlight upload was performed during this fix.
+For TestFlight, use the matching App Store Connect app and review build 11 through Xcode Organizer before distribution. `Configuration/ExportOptions.plist` supports export of a signed archive; it does not upload automatically. No TestFlight upload was performed during this fix.
 
 ## Validation
 
-The live app and embedded widget compile for the simulator and iPhone Release archive. The 58-test suite covers deployed server payload decoding, HTTP request/auth header construction, error mapping, HTTPS/WSS origin pinning, snapshots, approval versions, paused reconnect, wake phrases, event ordering/deduplication, protected-outbox serialization, PCM ordering, old-generation rejection, and malformed/capped chunks, and an actual device-only Keychain write/read/delete in the signed simulator test host.
+The live app and embedded widget compile for the simulator and iPhone Release archive. The 63-test suite covers deployed server payload decoding, HTTP request/auth header construction, error mapping, HTTPS/WSS origin pinning, snapshots, approval versions, paused reconnect, wake phrases, event ordering/deduplication, protected-outbox serialization, PCM ordering, old-generation rejection, and malformed/capped chunks, and an actual device-only Keychain write/read/delete in the signed simulator test host.
 
 Physical-device verification (October 28, 2026): the signed-in iPhone created a production companion session, received initial WebSocket 404s, connected after bounded retries, received server frames, and reached `Listening` with the microphone active in build 5. Real audible Qwen replies, background/lock behavior, Live Activity intents, acoustic interruption, and latency remain demo acceptance checks. See `DEMO_RUNBOOK.md`.
 
@@ -100,3 +102,37 @@ The app consumes the current backend display.present payload (display_id, block,
 Cards are hidden on disconnect, meeting end, new session, and sign-out; a late clear for an older card does not remove the latest one. Local Hide removes only the local presentation and does not claim a backend acknowledgement. Charts, images, and file rendering are not available in this version and require additional agreed backend payloads/renderers. The screen-options UI makes this limitation explicit.
 
 All 36 tests passed, including card replacement, typed content, matching/stale/null clear, local hide, and malformed/unsupported content. The signed build 8 archive is ready for Organizer distribution. Physical TV/projector mirroring and live show/clear commands still require hardware acceptance; no screen connection is claimed from simulator testing.
+
+## Coding reviews
+
+After signing in and choosing the same company used by the desktop harness,
+open the **Coding** tab. It lists synced coding jobs and shows each job's
+provider, status, summary, check results and any opted-in patch as plain text.
+Pull to refresh or use Refresh. No meeting or microphone is needed, and this
+screen does not execute, merge or publish code.
+
+The client uses authenticated `GET /api/v1/coding-jobs` and
+`GET /api/v1/coding-jobs/{id}`. Requests reuse the existing company authentication
+and refresh flow; job identifiers must be 12 lowercase hexadecimal characters.
+Empty, loading, unavailable and authorization-error states are explicit. These
+routes must be deployed on the platform before live review works.
+
+Five Coding request-contract tests cover listing, detail decoding, invalid identifiers,
+denied access and mismatched response identifiers. The
+[initial simulator verification](https://github.com/amos-labs/amos-companion/actions/runs/44815935509)
+built the app and widget and passed all 41 XCTest tests with zero failures using
+Xcode 26.6. Simulator tests verify build compatibility and the mocked API contract;
+they do not establish live account synchronization, physical-phone interaction,
+or microphone and audio behavior. Those require separate device acceptance.
+Simulator CI does not distribute a TestFlight build.
+
+Pull requests that change app, test or build files run `.github/workflows/ios-simulator.yml`
+on GitHub's `macos-26` runner with Xcode 26.6. The workflow chooses an installed
+iOS 26 iPhone simulator and runs the shared `AMOSMeetingCompanion` scheme with
+ad-hoc simulator signing, retaining the existing test Keychain entitlements. It
+has read-only repository permissions, no release-signing secrets, and no archive,
+upload or deployment step. The test app's platform URL is an invalid CI-only host.
+Runner/Xcode availability follows the
+[official runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md);
+the command uses Apple's documented
+[xcodebuild test destination interface](https://developer.apple.com/library/archive/technotes/tn2339/_index.html).

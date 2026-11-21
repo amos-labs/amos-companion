@@ -1,6 +1,14 @@
-# Conversation integration — review build 0.3.0 (10)
+# Conversation and Coding integration — review build 0.3.0 (11)
 
 Implements the app-side November 13–14 frozen contract in the updated iPhone brief. Backend source reviewed: `amos-managed-platform` main `299432d9b451c9e56e242d6881c28cefcbc4b69a`. This supersedes the build 9 foundation, which deliberately left sending disconnected.
+
+## November 21 integration with Coding reviews
+
+Merged app `main` at `c9100ed` (PR #2) into the Conversation review branch. Resolved the competing room/navigation roots by keeping one `CompanionHomeView` with Conversation, Work, Coding, and Account tabs. Meeting remains explicit inside Conversation, and its active-microphone/Pause strip remains visible on other tabs.
+
+Coding reviews reuse company authentication and refresh. The screen resets on each company/sign-out epoch, requests reject late results even after switching away and back, and no request starts while a company switch is in progress. GETs bypass caches and use the existing same-origin redirect guard. Authorization/not-found failures clear previously displayed review content. Review summaries, checks and patches remain inert, client-reported information; there is no execute, apply, approve or merge control.
+
+Validation: the final combined source passed all 63 XCTest tests on iOS 26.5 with Xcode 26.6 (including both Conversation and Coding contract suites). The app and widget also built into signed archive `AMOSMeetingCompanion-0.3.0-11.xcarchive`, with deep/strict signature verification passing. The earlier November 15 test-runner stalls are historical, not the result of this run. Real-account Coding synchronization, cross-company UI clearing on a physical phone, and voice/interrupt/route acceptance remain live checks. No TestFlight upload was performed.
 
 ## Implemented
 

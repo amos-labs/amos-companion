@@ -1,3 +1,17 @@
+# Combined app acceptance — build 0.3.0 (11)
+
+Build 11 combines the previously verified Conversation path with PR #2's read-only Coding reviews. All 63 simulator tests pass; the signed iPhone archive and signature verification pass. These checks do not establish real-account Coding sync or physical-phone behavior.
+
+1. Use build 0.3.0 (11). In Account, confirm the intended company and its correct Company ID.
+2. In Conversation, send “Say hello in one sentence.” Confirm a single real reply. Check microphone, spoken reply, Stop and explicit Meeting mode using the existing checklist below.
+3. In Coding, refresh and open a job intentionally synced from the computer to this account/company. Confirm title, summary, check results and patch; no command or approval should execute.
+4. Switch companies while a Coding request/detail is open, then switch back. Old list/detail content must clear immediately and late responses must not reappear. Sign out and confirm the same clearing.
+5. While an explicit Meeting session is active, open Coding and verify the visible microphone/Pause strip. Viewing Coding must not start a microphone session.
+
+The sections below retain the prior build 10 and Meeting acceptance records.
+
+---
+
 # Conversation acceptance — build 0.3.0 (10)
 
 Current status: the backend redeployed successfully on November 15 with the phone's confirmed company ID in the Conversation allowlist. The phone was subsequently found running build 9; after build 10 was reinstalled, the user confirmed “AMOS replies now” for the test message. Basic live Conversation request/reply is verified. The remaining live checks below are still pending. See [integration notes](docs/CONVERSATION_FOUNDATION.md).

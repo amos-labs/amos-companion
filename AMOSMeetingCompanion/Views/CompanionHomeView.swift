@@ -9,6 +9,10 @@ struct CompanionHomeView: View {
                 else { ConversationView(model: model) }
             }
             Tab("Work", systemImage: "tray", value: CompanionModel.Destination.work) { WorkView(model: model) }
+            Tab("Coding", systemImage: "chevron.left.forwardslash.chevron.right", value: CompanionModel.Destination.coding) {
+                if model.switchingCompany { ProgressView("Switching company…") }
+                else { CodingJobsView(model: model).id(model.codingReviewScope) }
+            }
             Tab("Account", systemImage: "person.crop.circle", value: CompanionModel.Destination.account) { AccountView(model: model) }
         }
         .safeAreaInset(edge: .top, spacing: 0) {

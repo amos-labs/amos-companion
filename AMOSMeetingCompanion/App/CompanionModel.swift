@@ -7,7 +7,7 @@ import Security
 @MainActor @Observable
 final class CompanionModel {
     enum Screen: Equatable { case signIn, companies, room }
-    enum Destination: Hashable { case conversation, work, account }
+    enum Destination: Hashable { case conversation, work, coding, account }
     var destination: Destination = .conversation
     var meetingMode = false
     var messageDraft = ""
@@ -202,6 +202,7 @@ final class CompanionModel {
         }
     }
     var currentCompanyID: String? { identity?.tenantID }
+    var codingReviewScope: UUID { companyEpoch }
 
     func signInWithBrowser() {
         guard !busy else { return }
@@ -274,6 +275,35 @@ final class CompanionModel {
         identity = nil; password = ""; email = ""; memberships = []; selectedCompany = ""
         screen = .signIn
         Task { await auth.clear() }
+    }
+    // Review uses the existing company identity, independently of meeting audio.
+    func codingJobs() async throws -> [CodingJobSummary] {
+        guard !switchingCompany else { throw CancellationError() }
+        let epoch = companyEpoch
+        let expected = identity
+        guard expected != nil else { throw APIError(status: 401, code: "invalid_refresh_token") }
+        let jobs: [CodingJobSummary]
+        do { jobs = try await api.codingJobs(accessToken: auth.token()) }
+        catch let failure as APIError where failure.status == 401 {
+            jobs = try await api.codingJobs(accessToken: auth.token(force: true))
+        }
+        try Task.checkCancellation()
+        guard epoch == companyEpoch, !switchingCompany, identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
+        return jobs
+    }
+    func codingJob(id: String) async throws -> CodingJobReview {
+        guard !switchingCompany else { throw CancellationError() }
+        let epoch = companyEpoch
+        let expected = identity
+        guard expected != nil else { throw APIError(status: 401, code: "invalid_refresh_token") }
+        let job: CodingJobReview
+        do { job = try await api.codingJob(id: id, accessToken: auth.token()) }
+        catch let failure as APIError where failure.status == 401 {
+            job = try await api.codingJob(id: id, accessToken: auth.token(force: true))
+        }
+        try Task.checkCancellation()
+        guard epoch == companyEpoch, !switchingCompany, identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
+        return job
     }
     func start() {
         guard !busy, !switchingCompany, !session.isOpen, let identity else { return }
