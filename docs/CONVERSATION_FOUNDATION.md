@@ -8,7 +8,11 @@ Merged app `main` at `c9100ed` (PR #2) into the Conversation review branch. Reso
 
 Coding reviews reuse company authentication and refresh. The screen resets on each company/sign-out epoch, requests reject late results even after switching away and back, and no request starts while a company switch is in progress. GETs bypass caches and use the existing same-origin redirect guard. Authorization/not-found failures clear previously displayed review content. Review summaries, checks and patches remain inert, client-reported information; there is no execute, apply, approve or merge control.
 
-Validation: the final combined source passed all 63 XCTest tests on iOS 26.5 with Xcode 26.6 (including both Conversation and Coding contract suites). The app and widget also built into signed archive `AMOSMeetingCompanion-0.3.0-11.xcarchive`, with deep/strict signature verification passing. The earlier November 15 test-runner stalls are historical, not the result of this run. Real-account Coding synchronization, cross-company UI clearing on a physical phone, and voice/interrupt/route acceptance remain live checks. No TestFlight upload was performed.
+Validation: the final combined source passed all 63 XCTest tests on iOS 26.5 with Xcode 26.6 (including both Conversation and Coding contract suites). The app and widget also built into signed archive `AMOSMeetingCompanion-0.3.0-11.xcarchive`, with deep/strict signature verification passing. The earlier November 15 test-runner stalls are historical, not the result of this run. Real-account Coding synchronization, cross-company UI clearing on a physical phone, and voice/interrupt/route acceptance remain live checks. The subsequent TestFlight upload is recorded below.
+
+## TestFlight upload, November 21
+
+At the user's request, the verified build 0.3.0 (11) archive was distribution-signed and uploaded to App Store Connect for Nuvola Networks LLC (65M4R87855). Apple accepted the package on November 21 at 05:29:44 CST; `xcodebuild -exportArchive` returned success and reported processing. Browser sign-in is pending to confirm processing completion and tester availability. Do not call this available to testers until that check passes. The app source for the uploaded archive is commit `353c514`; the subsequent documentation update does not change the binary.
 
 ## Implemented
 
