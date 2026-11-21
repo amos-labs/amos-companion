@@ -41,7 +41,7 @@ The shared scheme builds the app, its Live Activity extension, and unit tests. S
 
 The current signed Release archive is `AMOSMeetingCompanion-0.3.0-11.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
 
-Build 0.3.0 (11) was uploaded to App Store Connect under Nuvola Networks LLC on November 21, 2026. Apple accepted it and reported that processing had begun. Processing completion and availability to tester groups have not yet been verified. `Configuration/ExportOptions.plist` remains an export-only configuration; the upload used separate temporary options.
+Build 0.3.0 (11) was uploaded to App Store Connect under Nuvola Networks LLC on November 21, 2026. Apple accepted it, completed processing, and App Store Connect confirms access for the existing Team internal group (two testers). `Configuration/ExportOptions.plist` remains an export-only configuration; the upload used separate temporary options.
 
 ## Validation
 

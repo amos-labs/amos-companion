@@ -12,7 +12,7 @@ Validation: the final combined source passed all 63 XCTest tests on iOS 26.5 wit
 
 ## TestFlight upload, November 21
 
-At the user's request, the verified build 0.3.0 (11) archive was distribution-signed and uploaded to App Store Connect for Nuvola Networks LLC (65M4R87855). Apple accepted the package on November 21 at 05:29:44 CST; `xcodebuild -exportArchive` returned success and reported processing. Browser sign-in is pending to confirm processing completion and tester availability. Do not call this available to testers until that check passes. The app source for the uploaded archive is commit `353c514`; the subsequent documentation update does not change the binary.
+At the user's request, the verified build 0.3.0 (11) archive was distribution-signed and uploaded to App Store Connect for Nuvola Networks LLC (65M4R87855). Apple accepted the package on November 21 at 05:29:44 CST; `xcodebuild -exportArchive` returned success and reported processing. After browser sign-in, App Store Connect showed build 0.3.0 (11) processed (Ready to Submit status) and assigned to the existing Team internal group with two testers; the build page confirms that testers in assigned groups have access. Internal TestFlight availability is verified. No external beta-review submission or App Store release was performed. The app source for the uploaded archive is commit `353c514`; the subsequent documentation update does not change the binary.
 
 ## Implemented
 
