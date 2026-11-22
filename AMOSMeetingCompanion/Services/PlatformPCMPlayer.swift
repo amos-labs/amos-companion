@@ -9,6 +9,7 @@ final class PlatformPCMPlayer {
     var onInterrupted: ((String) -> Void)?
     var onLevel: ((Double) -> Void)?
     private var voiceGain = PCMVoiceGain()
+    private let maximumFrames: Int
     private let player = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
     private(set) var order = PlaybackOrder()
@@ -21,7 +22,8 @@ final class PlatformPCMPlayer {
     private var first = false
     var isSpeaking: Bool { first && !order.stopped }
 
-    init(engine: AVAudioEngine) {
+    init(engine: AVAudioEngine, maximumFrames: Int = 250) {
+        self.maximumFrames = maximumFrames; order = PlaybackOrder(maximumFrames: maximumFrames)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
     }
@@ -36,7 +38,7 @@ final class PlatformPCMPlayer {
     }
     func append(id: String, generation: Int, index: Int, data: Data) {
         guard id == order.responseID, generation == order.generation, !order.stopped else { return }
-        if index >= 250 { return } // Never cut off queued audio early merely because the server sent ahead.
+        if index >= maximumFrames { return } // Never cut off queued audio early merely because the server sent ahead.
         guard data.count == 4800 else { interrupt(reason: "gap"); return }
         for (index, data) in order.append(id: id, generation: generation, index: index, pcm: data) {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400),
@@ -74,7 +76,7 @@ final class PlatformPCMPlayer {
                 first = true; player.play(); emit("playback.started"); onStarted?()
                 onLevel?(level)
                 cap = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(25))
+                    try? await Task.sleep(for: .seconds(Double(self?.maximumFrames ?? 250) / 10))
                     guard !Task.isCancelled else { return }; self?.interrupt(reason: "cap")
                 }
             }
@@ -97,14 +99,14 @@ final class PlatformPCMPlayer {
         onLevel?(0)
         onFinished?(heardNonzero)
     }
-    func interrupt(reason: String) {
+    func interrupt(reason: String, notifyServer: Bool = true) {
         player.stop(); gap?.cancel(); cap?.cancel()
         onLevel?(0)
-        if !order.stopped { emit("playback.interrupted", reason: reason) }
+        if !order.stopped, notifyServer { emit("playback.interrupted", reason: reason) }
         order.stop()
         if reason == "gap" || reason == "cap" { onInterrupted?(reason) }
     }
-    func reset() { interrupt(reason: "stop_phrase"); order = PlaybackOrder() }
+    func reset() { interrupt(reason: "stop_phrase"); order = PlaybackOrder(maximumFrames: maximumFrames) }
     private func emit(_ type: String, reason: String? = nil) {
         var payload: [String: JSONValue] = ["response_id": .string(order.responseID),
             "generation": .number(Double(order.generation)), "through_index": .number(Double(order.throughIndex))]

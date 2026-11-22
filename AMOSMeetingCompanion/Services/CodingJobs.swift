@@ -49,11 +49,12 @@ extension PlatformClient {
 
     private func codingGet<Response: Decodable>(_ path: String, accessToken: String) async throws -> Response {
         guard baseURL.scheme == "https", baseURL.host != nil else { throw APIError(status: 0, code: "invalid_host") }
-        var request = URLRequest(url: baseURL.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        var request = URLRequest(url: baseURL.appending(path: path), cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await transport.data(for: request)
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await transport.data(for: request, delegate: PlatformRedirectGuard(origin: baseURL))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             throw APIError(status: (response as? HTTPURLResponse)?.statusCode ?? 0,

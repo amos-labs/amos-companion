@@ -7,6 +7,14 @@ import Security
 @MainActor @Observable
 final class CompanionModel {
     enum Screen: Equatable { case signIn, companies, room }
+    enum Destination: Hashable { case conversation, work, coding, account }
+    var destination: Destination = .conversation
+    var meetingMode = false
+    var messageDraft = ""
+    var operatorProjection = OperatorProjection()
+    var switchingCompany = false
+    private var companyEpoch = UUID()
+    private var contextTask: Task<Void, Never>?
     var screen: Screen = .signIn
     var email = ""
     var password = ""
@@ -26,6 +34,8 @@ final class CompanionModel {
     var companies: [String] { memberships.map(\.tenantName) }
     let api = PlatformClient.configured
     private let auth: CompanyAuth
+    let conversation: ConversationModel
+    private let browserSignIn = BrowserSignIn()
     private let audio = RoomAudio()
     private let playback: PlatformPCMPlayer
     private let activity = MeetingLiveActivity()
@@ -50,8 +60,23 @@ final class CompanionModel {
     private let logger = Logger(subsystem: "com.amoslabs.meetingcompanion", category: "session")
 
     init() {
-        auth = CompanyAuth(api: api)
+        let companyAuth = CompanyAuth(api: api)
+        auth = companyAuth
+        conversation = ConversationModel(api: api, token: { force in try await companyAuth.token(force: force) })
         playback = PlatformPCMPlayer(engine: audio.engine)
+        conversation.onWorkChanged = { [weak self] in self?.refreshOperatorContext() }
+        conversation.approveDecision = { [weak self] approval, approve in
+            guard let self, let identity = self.identity, let keyID = identity.approvalKeyID,
+                  identity.oauthClientID != nil else { throw APIError(status: 403, code: "approval_sign_in_required") }
+            let epoch = self.companyEpoch
+            let challenge: ApprovalChallenge = try await self.api.post("api/v1/approvals/\(approval.id)/challenge",
+                body: ["decision": approve ? "approve" : "deny"], token: self.auth.token())
+            try challenge.validate(approvalID: approval.id, approve: approve, company: identity.tenantID, user: identity.userID)
+            let signature = try await ApprovalKey.sign(challenge.message, keyID: keyID)
+            guard epoch == self.companyEpoch else { throw CancellationError() }
+            let _: [String: JSONValue] = try await self.api.post("api/v1/approvals/\(approval.id)/\(approve ? "approve" : "deny")",
+                body: ["challenge_id":challenge.challengeID,"signature":signature], token: self.auth.token())
+        }
         SessionCommands.model = self
         SessionCommands.startRouter.suspend()
         CompanionConnection.removeAbandonedOutboxes()
@@ -92,7 +117,12 @@ final class CompanionModel {
             }
         }
     }
+    func enterMeeting() { conversation.disconnect(); destination = .conversation; meetingMode = true }
+    func prepareConversation() { if session.isOpen { end(reason: "conversation") }; meetingMode = false }
+    func leaveMeeting() { end(reason: "leave_meeting"); meetingMode = false }
     private func startFromShortcut() {
+        guard !busy, !switchingCompany else { return }
+        enterMeeting()
         guard identity != nil else {
             screen = .signIn
             if error == nil { error = "Sign in to AMOS, then run Start AMOS Meeting again." }
@@ -107,6 +137,94 @@ final class CompanionModel {
         selectedCompany = memberships.first(where: { $0.tenantID == login.tenantID })?.tenantName ?? login.tenantSlug
         password = ""
         screen = .room
+        conversation.configure(company: login.tenantID, user: login.userID)
+        conversation.nativeApprovalsAvailable = login.oauthClientID != nil && login.approvalKeyID != nil
+            && ["owner", "admin"].contains(login.role)
+        refreshOperatorContext()
+    }
+    func refreshOperatorContext() {
+        guard let identity, !switchingCompany else { return }
+        contextTask?.cancel()
+        let epoch = companyEpoch
+        let request = operatorProjection.begin(company: identity.tenantID)
+        contextTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let context: OperatorContext
+                do { context = try await api.operatorContext(accessToken: auth.token()) }
+                catch let failure as APIError where failure.status == 401 {
+                    context = try await api.operatorContext(accessToken: auth.token(force: true))
+                }
+                try Task.checkCancellation()
+                guard epoch == companyEpoch else { return }
+                try operatorProjection.accept(context, request: request)
+            } catch is CancellationError { return }
+            catch {
+                guard epoch == companyEpoch, !Task.isCancelled else { return }
+                let failure = error as? APIError
+                let message: String
+                switch failure?.code {
+                case "company_mismatch": message = "AMOS returned another company's work. Nothing was displayed."
+                case "unsupported_context": message = "This app needs an update to read your workspace."
+                default:
+                    message = failure?.status == 403 ? "Your account cannot view this company's work." : "Your work could not be loaded. Try again."
+                }
+                operatorProjection.fail(message, request: request)
+            }
+        }
+    }
+    func switchCompany(to membership: CompanyMembership) {
+        guard !busy, !switchingCompany, membership.isActive,
+              let original = identity, membership.tenantID != original.tenantID else { return }
+        conversation.clearVisibleScope()
+        end(reason: "company_switch")
+        companyEpoch = UUID(); let epoch = companyEpoch
+        contextTask?.cancel(); operatorProjection.clear(); messageDraft = ""
+        selectedCompany = "Switching company…"; meetingMode = false
+        switchingCompany = true; busy = true
+        operation = Task {
+            do {
+                let response = try await auth.switchCompany(to: membership)
+                try Task.checkCancellation()
+                guard epoch == companyEpoch else { return }
+                switchingCompany = false; busy = false
+                acceptIdentity(response)
+                destination = .conversation
+            } catch {
+                guard epoch == companyEpoch else { return }
+                switchingCompany = false; busy = false
+                if let failure = error as? APIError, failure.invalidatesLogin {
+                    signOut(); self.error = "Your AMOS sign-in expired. Sign in again."; return
+                }
+                acceptIdentity(original)
+                self.error = "AMOS could not switch companies. Your previous company is still selected."
+            }
+        }
+    }
+    var currentCompanyID: String? { identity?.tenantID }
+    var codingReviewScope: UUID { companyEpoch }
+
+    func signInWithBrowser() {
+        guard !busy else { return }
+        conversation.handleInterruption()
+        if session.isOpen { pause(reason: "sign_in") }
+        busy = true; error = nil; let epoch = companyEpoch
+        operation = Task {
+            defer { if epoch == companyEpoch { busy = false } }
+            do {
+                let response = try await browserSignIn.signIn(api: api)
+                guard epoch == companyEpoch else { return }
+                if let identity, identity.tenantID != response.tenantID || identity.userID != response.userID {
+                    throw APIError(status: 0, code: "company_mismatch")
+                }
+                try await auth.store(response)
+                guard epoch == companyEpoch else { return }
+                acceptIdentity(response)
+            } catch {
+                guard epoch == companyEpoch else { return }
+                self.error = "AMOS sign-in was cancelled or could not finish. No decision was approved. Try again, or use email sign-in for meetings."
+            }
+        }
     }
     func signIn() {
         guard !busy else { return }
@@ -149,6 +267,9 @@ final class CompanionModel {
         }
     }
     func signOut() {
+        browserSignIn.cancel(); conversation.disconnect(clearSaved: true)
+        companyEpoch = UUID(); contextTask?.cancel(); operatorProjection.clear()
+        messageDraft = ""; destination = .conversation; meetingMode = false; switchingCompany = false; busy = false
         end(reason: "sign_out")
         operation?.cancel()
         identity = nil; password = ""; email = ""; memberships = []; selectedCompany = ""
@@ -157,6 +278,8 @@ final class CompanionModel {
     }
     // Review uses the existing company identity, independently of meeting audio.
     func codingJobs() async throws -> [CodingJobSummary] {
+        guard !switchingCompany else { throw CancellationError() }
+        let epoch = companyEpoch
         let expected = identity
         guard expected != nil else { throw APIError(status: 401, code: "invalid_refresh_token") }
         let jobs: [CodingJobSummary]
@@ -165,10 +288,12 @@ final class CompanionModel {
             jobs = try await api.codingJobs(accessToken: auth.token(force: true))
         }
         try Task.checkCancellation()
-        guard identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
+        guard epoch == companyEpoch, !switchingCompany, identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
         return jobs
     }
     func codingJob(id: String) async throws -> CodingJobReview {
+        guard !switchingCompany else { throw CancellationError() }
+        let epoch = companyEpoch
         let expected = identity
         guard expected != nil else { throw APIError(status: 401, code: "invalid_refresh_token") }
         let job: CodingJobReview
@@ -177,11 +302,11 @@ final class CompanionModel {
             job = try await api.codingJob(id: id, accessToken: auth.token(force: true))
         }
         try Task.checkCancellation()
-        guard identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
+        guard epoch == companyEpoch, !switchingCompany, identity?.userID == expected?.userID, identity?.tenantID == expected?.tenantID else { throw CancellationError() }
         return job
     }
     func start() {
-        guard !session.isOpen, let identity else { return }
+        guard !busy, !switchingCompany, !session.isOpen, let identity else { return }
         sessionEpoch = UUID(); let epoch = sessionEpoch
         session.prepare(); presentation.hide(); error = nil; thermalWarned = false; batteryWarned = false
         playback.reset()
@@ -499,6 +624,12 @@ final class CompanionModel {
         }
     }
     func checkDeviceHealth() {
+        if conversation.microphoneActive {
+            let thermal = ProcessInfo.processInfo.thermalState
+            if thermal == .serious || thermal == .critical {
+                conversation.handleInterruption(); conversation.error = "This iPhone needs to cool down. Resume the microphone when it is ready."
+            }
+        }
         guard session.isOpen else { return }
         let state = ProcessInfo.processInfo.thermalState
         if state == .serious || state == .critical {

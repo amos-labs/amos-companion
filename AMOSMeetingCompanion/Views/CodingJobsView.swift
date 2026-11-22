@@ -45,7 +45,10 @@ struct CodingJobsView: View {
         defer { loading = false }
         do { jobs = try await model.codingJobs() }
         catch is CancellationError { }
-        catch { self.error = codingReviewError(error) }
+        catch {
+            if let failure = error as? APIError, [401, 403, 404].contains(failure.status) { jobs = [] }
+            self.error = codingReviewError(error)
+        }
     }
 }
 
@@ -86,7 +89,7 @@ private struct CodingJobDetailView: View {
                         Text("No patch was shared for this job. Review any local changes on the computer.").foregroundStyle(.secondary)
                     }
                 }
-                Section { Text("This is the last synced review. Refresh after the computer syncs new progress. Reviewing here does not merge or publish changes.").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("This is a saved review from your computer. Its summary and checks are reported by the computer. Reviewing here does not run commands, apply changes, or approve work.").font(.footnote).foregroundStyle(.secondary) }
             }
         }
         .navigationTitle("Job review").navigationBarTitleDisplayMode(.inline)
@@ -103,7 +106,10 @@ private struct CodingJobDetailView: View {
         defer { loading = false }
         do { review = try await model.codingJob(id: id) }
         catch is CancellationError { }
-        catch { self.error = codingReviewError(error) }
+        catch {
+            if let failure = error as? APIError, [401, 403, 404].contains(failure.status) { review = nil }
+            self.error = codingReviewError(error)
+        }
     }
 }
 

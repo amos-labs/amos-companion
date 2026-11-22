@@ -1,3 +1,35 @@
+# Combined app acceptance — build 0.3.0 (11)
+
+Build 11 combines the previously verified Conversation path with PR #2's read-only Coding reviews. All 63 simulator tests pass; the signed iPhone archive and signature verification pass. These checks do not establish real-account Coding sync or physical-phone behavior.
+
+1. Use build 0.3.0 (11). In Account, confirm the intended company and its correct Company ID.
+2. In Conversation, send “Say hello in one sentence.” Confirm a single real reply. Check microphone, spoken reply, Stop and explicit Meeting mode using the existing checklist below.
+3. In Coding, refresh and open a job intentionally synced from the computer to this account/company. Confirm title, summary, check results and patch; no command or approval should execute.
+4. Switch companies while a Coding request/detail is open, then switch back. Old list/detail content must clear immediately and late responses must not reappear. Sign out and confirm the same clearing.
+5. While an explicit Meeting session is active, open Coding and verify the visible microphone/Pause strip. Viewing Coding must not start a microphone session.
+
+The sections below retain the prior build 10 and Meeting acceptance records.
+
+---
+
+# Conversation acceptance — build 0.3.0 (10)
+
+Current status: the backend redeployed successfully on November 15 with the phone's confirmed company ID in the Conversation allowlist. The phone was subsequently found running build 9; after build 10 was reinstalled, the user confirmed “AMOS replies now” for the test message. Basic live Conversation request/reply is verified. The remaining live checks below are still pending. See [integration notes](docs/CONVERSATION_FOUNDATION.md).
+
+After backend resolution:
+
+1. Sign in, confirm the intended company and ID, and send “Say hello in one sentence.” Verify one streamed real reply and no microphone permission for typing.
+2. Enable spoken replies. Verify platform voice or the explicit Conversation system-voice fallback, speaker volume, text/audio correspondence, Stop, and barge-in without duplicate replies.
+3. Tap the microphone; verify immediate hearing/working feedback, transcription, explicit Pause, and silence while waiting for the next request. Test a call/audio-route interruption and explicit resumption.
+4. Reconnect during a reply. Stored text must not duplicate, live audio must not replay, and an uncertain user message must not automatically resend. Relaunch, switch companies, and sign out; no other company's conversation or files may appear.
+5. Complete secure browser sign-in. On an eligible owner/admin account, verify consent, exact approval scope, Face ID/passcode cancellation, Yes and No, and server-confirmed clearing. A websocket acknowledgement alone must not execute work.
+6. Attach a supported small file, receive a real generated file, download/share it, and inspect Markdown and HTML display cards. Verify display.clear closes the viewer and HTML cannot navigate or load remote content.
+7. Check Work refresh and hosted workflow review. Native Mission decision answering is still pending. Check external-screen mirroring and microphone/playback routing on actual receiver hardware.
+
+Automated contract tests do not replace these live checks. No TestFlight upload is included. The following sections retain historical Meeting checks; older build numbers describe those earlier acceptance records.
+
+---
+
 # AMOS iPhone demo runbook
 
 ## Before presenting
