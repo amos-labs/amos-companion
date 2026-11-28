@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (12), Conversation voice-recovery build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (13), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build 13 adds a shared speaking pace preference under Account → Voice, defaulting to Brisk (1.25×). Standard and Fast (1.5×) are available. All 70 simulator tests pass, including offline rendering of the actual PCM player graph at all three rates to verify shorter output with preserved pitch. Phone streaming cadence and acoustics remain acceptance checks.
 
 Build 12 fixes a silent Conversation path after microphone pause: each live audio frame prepares output again before it can be marked delivered. Replacing an older Conversation generation no longer echoes an interruption that can cancel the new server reply; Meeting's existing notifications remain unchanged. An empty stored speech response now triggers the existing system-voice fallback. All 68 simulator tests pass. Acoustic behavior still needs a physical-phone check. Meeting answer-quality changes are a separate backend revision and are not included in this iPhone binary.
 
@@ -138,3 +140,5 @@ Runner/Xcode availability follows the
 [official runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md);
 the command uses Apple's documented
 [xcodebuild test destination interface](https://developer.apple.com/library/archive/technotes/tn2339/_index.html).
+
+Build 13 adds a shared Speaking speed preference under Account → Voice. Brisk (1.25×) is the default; Standard and Fast (1.5×) are available for both modes. Pitch-independent PCM rendering is regression-tested. Physical-device pacing and stream continuity still need acceptance.

@@ -1,3 +1,17 @@
+# Speaking pace acceptance — build 0.3.0 (13)
+
+The default is Brisk (1.25×). Account → Voice → Speaking speed also offers Standard (1×) and Fast (1.5×); the preference applies to the next reply in either mode. Streamed PCM uses pitch-independent time stretching, downloaded speech uses rate-enabled playback, and on-device fallback uses a faster synthesis rate (Apple’s synthesis rate is not a linear speed multiplier).
+
+1. In both Conversation and Meeting, hear a complete reply at Brisk. Check the last word, pauses between streamed sentences, Stop, interruption, speaker and AirPods output. Compare Standard and Fast on the next replies.
+2. Relaunch and verify the selected pace persists. Toggle spoken replies and verify the preference still applies.
+3. Repeat the build 12 microphone-pause/typed-message recovery check below.
+
+Offline rendering verifies that actual PCM output duration decreases at Brisk/Fast while the input tone keeps its frequency. This is not a physical-phone acoustic acceptance or a guarantee that slow server synthesis will keep up with faster playback. Test real streaming cadence on the phone.
+
+Backend/artifact review (Nov 28): platform main remains `6d2aee2` (Nov 23); no newer merged companion API change or other open backend companion PR was found. The refreshed iPhone artifact’s last implementation sections remain the November 14 live-audio/files and signed-approval additions, already supported by the app. The November 15 `/spoken` API is an optional clip-input path; this app keeps on-device transcription. Generated PowerPoint downloads use the existing generic file/share path. No speculative protocol changes were made from the older proposal sections.
+
+---
+
 # Voice recovery acceptance — build 0.3.0 (12)
 
 68 simulator tests pass; they verify the app's output lifecycle and transport behavior, not audible output on an iPhone. Backend Meeting improvements must be verified separately after their deployment.

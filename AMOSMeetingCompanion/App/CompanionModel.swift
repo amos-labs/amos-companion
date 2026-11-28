@@ -643,7 +643,7 @@ final class CompanionModel {
         }
     }
     private func speakWarning(_ text: String) {
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = SpeechPace.utterance(text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         warningVoice.speak(utterance)
     }

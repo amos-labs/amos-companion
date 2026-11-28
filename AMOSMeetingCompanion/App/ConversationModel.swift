@@ -70,7 +70,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             self.speaking = false; self.level = 0
             if !audible, self.speak, let id = self.voiceResponseID, !self.ignoredResponses.contains(id),
                let text = self.state.messages.first(where: { $0.id == id })?.text, !text.isEmpty {
-                self.speaking = true; self.localVoice.speak(AVSpeechUtterance(string: text))
+                self.speaking = true; self.localVoice.speak(SpeechPace.utterance(text))
             }
         }
         playback.onInterrupted = { [weak self] _ in self?.speaking = false }
@@ -344,7 +344,10 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     guard !data.isEmpty else { throw APIError(status: 0, code: "empty_audio") }
                     let format = response.value(forHTTPHeaderField: "x-amos-audio-format") ?? "wav"
                     guard ["wav", "mp3"].contains(format) else { throw APIError(status: 0, code: "unsupported_audio") }
-                    let player = try AVAudioPlayer(data: data); fallbackPlayer = player; speaking = true
+                    let player = try AVAudioPlayer(data: data)
+                    player.enableRate = true
+                    player.rate = SpeechPace.selected().playbackRate
+                    fallbackPlayer = player; speaking = true
                     guard player.play() else { throw APIError(status: 0, code: "audio_playback") }
                     while player.isPlaying, !Task.isCancelled { try await Task.sleep(for: .milliseconds(80)) }
                 }
@@ -352,8 +355,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 speaking = false
             } catch {
                 guard !Task.isCancelled, currentEpoch == epoch, speak else { return }
-                let utterance = AVSpeechUtterance(string: text)
-                utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+                let utterance = SpeechPace.utterance(text)
                 speaking = true; localVoice.speak(utterance)
             }
         }

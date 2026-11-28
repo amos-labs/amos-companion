@@ -131,6 +131,7 @@ struct WorkItemView: View {
 
 struct AccountView: View {
     @Bindable var model: CompanionModel
+    @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.brisk.rawValue
     var body: some View {
         NavigationStack {
             List {
@@ -149,6 +150,15 @@ struct AccountView: View {
                         LabeledContent("Company ID") { Text(id).font(.caption).textSelection(.enabled) }
                     }
                     Text("Switching ends the current meeting and clears its cards, drafts, and work status.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Voice") {
+                    Picker("Speaking speed", selection: $speechPace) {
+                        ForEach(SpeechPace.allCases) { pace in
+                            Text(pace.label).tag(pace.rawValue)
+                        }
+                    }
+                    Text("Applies to the next spoken reply in Conversation and Meeting.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Secure decisions") {
