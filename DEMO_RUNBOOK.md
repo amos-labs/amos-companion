@@ -1,3 +1,11 @@
+# Final speech before automatic requests — build 0.3.0 (20)
+
+Ask “What is the longest word?” through the Conversation microphone and check the final You message, then try a sentence that really includes “lung.” The app must send the recognizer's final result, rather than an earlier provisional spelling, and must not globally replace one word with another. Repeat in Meeting using Hey Amos. Pause capture while words are settling and confirm no old request is sent. A failed finalization retains the Conversation transcript for reviewed, explicit Send. Check immediate Hearing you feedback, interrupted turns and an immediate follow-up. All92 simulator tests pass; actual on-device acoustic accuracy still needs this test.
+
+The native natural-fast-v2 voice is live and uses original playback at Natural1×. A same-text short control took5.28→4.48seconds; a509-character paragraph reached its final phrase. Current platform long-sentence cutoff fix1339 remains a separate draft pending final review/deployment permission.
+
+---
+
 # Misheard speaker echo — build 0.3.0 (19)
 
 While AMOS speaks, stay silent and check that a slightly misrecognized echo does not cut the answer off. Then interrupt with “Hey Amos stop” and ask a different question. After it finishes, ask a follow-up immediately. All88 simulator tests pass, including the captured-time “long/lung” regression, explicit stop, new speech and later quotation; real acoustic/device acceptance is still pending. This guard does not rewrite user transcripts or fix arbitrary pronunciation.
@@ -6,7 +14,7 @@ While AMOS speaks, stay silent and check that a slightly misrecognized echo does
 
 # Natural native playback — build0.3.0(18)
 
-Build18 is available in the existing internal TestFlight Team. Native v1 passed live checks; the user rejected its pace, and the v2 native retune is pending separate checks. On upgrading from the old default Brisk setting, Account→Voice should select Natural1× once. An existing Fast preference remains. Choose Brisk, relaunch and verify that the new choice persists. At Natural1×, listen for original voice timing without the phone's speed effect, then repeat at optional Brisk/Fast. Test Meeting and Conversation replies, interruption and one immediate follow-up.
+Build18 is available in the existing internal TestFlight Team. Native v1 passed live checks; the user rejected its pace, and the v2 native retune is now live after pace and ASR-completeness checks. On upgrading from the old default Brisk setting, Account→Voice should select Natural1× once. An existing Fast preference remains. Choose Brisk, relaunch and verify that the new choice persists. At Natural1×, listen for original voice timing without the phone's speed effect, then repeat at optional Brisk/Fast. Test Meeting and Conversation replies, interruption and one immediate follow-up.
 
 All86 local tests pass, including real offline PCM duration/pitch and preference migration. The server's naturalness, serious tone and brisk pace are not accepted solely by these tests. Compare the private before/after synthetic WAVs from the native rollout, then listen on the actual iPhone. The backend rollout remains separately reviewed and gated; build18 is available in TestFlight.
 

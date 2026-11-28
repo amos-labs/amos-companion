@@ -486,10 +486,23 @@ final class CompanionModel {
         commitTask?.cancel()
         commitTask = Task {
             try? await Task.sleep(for: .milliseconds(delayMS))
-            guard !Task.isCancelled else { return }; commitTurn()
+            guard !Task.isCancelled else { return }; await commitTurn()
         }
     }
-    private func commitTurn() {
+    private func commitTurn() async {
+        let epoch = sessionEpoch
+        if !Self.isStop(turnText), !Addressing.isOnlyWakePhrase(turnText),
+           turnParts.values.contains(where: { !$0.isFinal }),
+           let through = turnParts.values.map(\.endMS).max() {
+            do { try await audio.finalizeTranscript(through: through) }
+            catch {
+                if !Task.isCancelled, epoch == sessionEpoch, microphoneActive {
+                    self.error = "AMOS couldn’t finish hearing this request. Check the words in Conversation before sending."
+                }
+                return
+            }
+        }
+        guard !Task.isCancelled, epoch == sessionEpoch else { return }
         let text = turnText
         guard !text.isEmpty, microphoneActive else { return }
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough

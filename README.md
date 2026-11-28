@@ -2,13 +2,15 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (19), spoken-reply continuity and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (20), finalized speech requests and spoken-reply continuity. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
 
+Build20 finalizes provisional on-device recognition before automatic Conversation/Meeting request submission while keeping capture running. It waits for final-result delivery and reads the latest text afterward; a failed finalization retains the Conversation draft for explicit Send. Already-final speech and immediate stop/wake behavior remain. Pausing or changing scope cancels the old submission. All92 local simulator tests pass, including a provisional “lungest”→final “longest” correction and a legitimate “lung” that stays unchanged. This fixes premature submission, not every possible recognition or pronunciation error; physical acceptance remains required.
+
 Build19 tolerates one single-character recognition difference inside an otherwise matching speaker-echo phrase of at least five words. This can prevent a leaked “long” being heard as “lung” from falsely interrupting AMOS. Short speech, explicit wake/stop, different questions and speech after the echo window remain available. All88 local simulator tests passed. The exact reported phone cutoff and written-text-versus-pronunciation error are not yet reproduced; physical acceptance remains required.
 
-Build18 retains original native playback timing for the professional/brisk server voice in backend PR1337. Natural1× is the default; older automatic Brisk/invalid values migrate once, explicit Fast is retained, and a new Brisk choice is respected afterward. At1× the PCM time-pitch unit and downloaded-audio speed effect are bypassed. All86 local app tests pass. Build18 is available to the existing TestFlight Team. Native v1 passed live health/audio checks, but the user rejected its pace; the faster v2 revision is still under test and is not deployed.
+Build18 retains original native playback timing for the professional/brisk server voice in backend PR1337. Natural1× is the default; older automatic Brisk/invalid values migrate once, explicit Fast is retained, and a new Brisk choice is respected afterward. At1× the PCM time-pitch unit and downloaded-audio speed effect are bypassed. All86 local app tests pass. Build18 is available to the existing TestFlight Team. Native v1 passed live health/audio checks, but the user rejected its pace; native-fast-v2 is now deployed and passed live pace/completeness checks; perceived sound still requires listening.
 
 Build 17 preserves a newer follow-up’s Thinking state when the interrupted older reply finishes. A genuine rejection still clears busy state and shows its notice. It retains build 16’s hearing acknowledgment, complete-turn timing, rendering and voice-source labels.
 

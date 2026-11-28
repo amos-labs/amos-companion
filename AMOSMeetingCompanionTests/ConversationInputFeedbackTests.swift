@@ -2,6 +2,70 @@ import XCTest
 @testable import AMOSMeetingCompanion
 
 final class ConversationInputFeedbackTests: XCTestCase {
+    @MainActor func testAutomaticSendUsesFinalCorrectionInsteadOfTheEarlierLungGuess() async throws {
+        var model: ConversationModel!
+        var finalizations = 0
+        model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "fixture" },
+            finalizeRecognition: { through in
+                finalizations += 1
+                XCTAssertEqual(through, 1500)
+                model.transcribed(.init(text: "What is the longest word?", startMS: 0, endMS: 1500, isFinal: true))
+            })
+        defer { model.disconnect() }
+        model.microphoneActive = true; model.connected = true
+        model.transcribed(.init(text: "What is the lungest word?", startMS: 0, endMS: 1500, isFinal: false))
+        for _ in 0..<100 {
+            if !model.state.messages.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(finalizations, 1)
+        XCTAssertEqual(model.state.messages.map(\.text), ["What is the longest word?"])
+    }
+
+    @MainActor func testFinalSpeechKeepsLegitimateLungWithoutAReplacementOrExtraWait() async {
+        let model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "fixture" },
+            finalizeRecognition: { _ in XCTFail("Final speech needs no extra finalization") })
+        defer { model.disconnect() }
+        model.microphoneActive = true; model.connected = true
+        model.transcribed(.init(text: "Tell me about lung anatomy.", startMS: 0, endMS: 1500, isFinal: true))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertEqual(model.state.messages.map(\.text), ["Tell me about lung anatomy."])
+    }
+
+    @MainActor func testUnconfirmedDraftIsRetainedForExplicitSendAndNeverAutomaticallySent() async {
+        let model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "fixture" },
+            finalizeRecognition: { _ in throw RoomAudioError.finalization })
+        defer { model.disconnect() }
+        model.microphoneActive = true; model.connected = true
+        model.transcribed(.init(text: "Review this draft", startMS: 0, endMS: 1500, isFinal: false))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertTrue(model.state.messages.isEmpty)
+        XCTAssertEqual(model.partial, "Review this draft")
+        XCTAssertNotNil(model.error)
+        // The visible Send action remains an explicit acceptance of the words.
+        await model.submitVoiceTurn()
+        XCTAssertEqual(model.state.messages.map(\.text), ["Review this draft"])
+    }
+
+    @MainActor func testPausingDuringFinalizationDoesNotSubmitTheOldDraft() async throws {
+        var entered = false
+        let model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "fixture" },
+            finalizeRecognition: { _ in entered = true; try await Task.sleep(for: .seconds(10)) })
+        defer { model.disconnect() }
+        model.microphoneActive = true; model.connected = true
+        model.transcribed(.init(text: "An unfinished draft", startMS: 0, endMS: 1500, isFinal: false))
+        let pending = Task { await model.submitVoiceTurn(finalize: true) }
+        for _ in 0..<20 {
+            if entered { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(entered)
+        model.pauseMicrophone(); pending.cancel()
+        await pending.value
+        XCTAssertTrue(model.state.messages.isEmpty)
+        XCTAssertNil(model.error)
+    }
+
     func testBriefPauseAfterTheDoesNotSendAnUnfinishedQuestion() throws {
         var endpoint = VoiceTurnEndpoint()
         endpoint.speech(true, at: 0)

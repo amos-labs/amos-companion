@@ -24,7 +24,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var nativeApprovalsAvailable = false
     let api: PlatformClient
     private let token: @Sendable (Bool) async throws -> String
-    private let audio = RoomAudio()
+    private let audio: RoomAudio
+    private let finalizeRecognition: @MainActor (Int) async throws -> Void
     private let delivery: ConversationAudioDelivery
     private let playback: PlatformPCMPlayer
     private let localVoice = AVSpeechSynthesizer()
@@ -54,7 +55,11 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if submittingVoice || state.isBusy { return "Thinking" }
         return microphoneActive ? "Listening" : "Ready"
     }
-    init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init()) {
+    init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init(),
+         finalizeRecognition: (@MainActor (Int) async throws -> Void)? = nil) {
+        let audio = RoomAudio()
+        self.audio = audio
+        self.finalizeRecognition = finalizeRecognition ?? { through in try await audio.finalizeTranscript(through: through) }
         self.api = api; self.token = token; self.store = store
         playback = PlatformPCMPlayer(engine: audio.engine, maximumFrames: 1200)
         delivery = ConversationAudioDelivery(audio: audio, playback: playback)
@@ -265,7 +270,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         audio.beginSpeechOutput(text: state.messages.first(where: { $0.id == id })?.text ?? "")
         speechSource = source; speaking = true
     }
-    private func transcribed(_ span: TranscriptSpan) {
+    func transcribed(_ span: TranscriptSpan) {
         guard microphoneActive, span.endMS > committedThrough, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if speaking {
             guard audio.echoCancelled || Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text) else { return }
@@ -291,17 +296,35 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             guard !Task.isCancelled, microphoneActive else { return }
             guard let remaining = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
             if remaining > 0.02 { scheduleCommit(); return }
-            await submitVoiceTurn()
+            await submitVoiceTurn(finalize: true)
         }
     }
-    func submitVoiceTurn() async {
-        guard microphoneActive, !partial.isEmpty, !transferBusy else { return }
-        let text = partial, currentEpoch = epoch
+    func submitVoiceTurn(finalize: Bool = false) async {
+        guard microphoneActive, !partial.isEmpty, !transferBusy, !submittingVoice else { return }
+        let currentEpoch = epoch
+        submittingVoice = true
+        defer {
+            if epoch == currentEpoch {
+                submittingVoice = false
+                if Task.isCancelled, microphoneActive, !turnParts.isEmpty { scheduleCommit() }
+            }
+        }
+        if finalize, turnParts.values.contains(where: { !$0.isFinal }),
+           let through = turnParts.values.map(\.endMS).max() {
+            do { try await finalizeRecognition(through) }
+            catch {
+                if !Task.isCancelled, epoch == currentEpoch, microphoneActive {
+                    self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
+                }
+                return
+            }
+        }
+        guard !Task.isCancelled, epoch == currentEpoch, microphoneActive, !partial.isEmpty else { return }
+        // Read after finalization: a volatile “lung” may have become “long”.
+        let text = partial
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
         turnParts = [:]; partial = ""; endpoint = VoiceTurnEndpoint()
         if Addressing.isOnlyWakePhrase(text) { return }
-        submittingVoice = true
-        defer { if epoch == currentEpoch { submittingVoice = false } }
         let decision = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if state.approval != nil, nativeApprovalsAvailable {
             if ["yes", "approve", "yes approve"].contains(decision) { await decide(true); return }

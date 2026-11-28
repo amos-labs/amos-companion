@@ -10,7 +10,7 @@ struct TranscriptSpan: Sendable {
 }
 
 enum RoomAudioError: LocalizedError {
-    case microphone, speechPermission, unsupported, asset, input
+    case microphone, speechPermission, unsupported, asset, input, finalization
     var errorDescription: String? {
         switch self {
         case .microphone: return "AMOS needs the microphone. You can allow it in Settings."
@@ -18,6 +18,7 @@ enum RoomAudioError: LocalizedError {
         case .unsupported: return "On-device meeting transcription needs a supported iPhone running iOS 26."
         case .asset: return "The on-device speech model did not download. Try again."
         case .input: return "AMOS could not start the microphone. Try again."
+        case .finalization: return "Speech wasn’t confirmed. Review the transcript before sending."
         }
     }
 }
@@ -95,6 +96,7 @@ final class RoomAudio {
     private var epoch = UUID()
     private var inputClock: SpeechInputClock?
     private var echoGuard = PlaybackEchoGuard()
+    private var finalizedTranscriptThroughMS = -1
 
     func beginSpeechOutput(text: String) {
         guard let inputClock else { return }
@@ -160,11 +162,27 @@ final class RoomAudio {
         do { try await analyzer.setContext(context); termsApplied = true } catch { }
     }
 
+    /// Publish final recognition without ending continuous capture. A result
+    /// stream can be consumed after finalize returns, so wait for its delivery.
+    func finalizeTranscript(through endMS: Int) async throws {
+        guard capturing, let analyzer, let clock = inputClock else { throw RoomAudioError.input }
+        let currentEpoch = epoch
+        try await analyzer.finalize(through: CMTime(value: Int64(clock.milliseconds), timescale: 1000))
+        for _ in 0..<25 {
+            try Task.checkCancellation()
+            guard epoch == currentEpoch, capturing else { throw CancellationError() }
+            if finalizedTranscriptThroughMS >= endMS { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw RoomAudioError.finalization
+    }
+
     func startCapture() throws {
         guard !capturing, let analyzer, let transcriber, let detector, let analyzerFormat else { throw RoomAudioError.input }
         let currentEpoch = UUID(); epoch = currentEpoch
         let clock = SpeechInputClock(sampleRate: Int64(analyzerFormat.sampleRate))
         inputClock = clock; echoGuard = PlaybackEchoGuard()
+        finalizedTranscriptThroughMS = -1
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         self.continuation = continuation
         let native = engine.inputNode.outputFormat(forBus: 0)
@@ -185,6 +203,13 @@ final class RoomAudio {
                     let span = TranscriptSpan(text: String(result.text.characters),
                         startMS: max(0, Int(result.range.start.seconds * 1000)),
                         endMS: max(0, Int(CMTimeRangeGetEnd(result.range).seconds * 1000)), isFinal: result.isFinal)
+                    defer {
+                        let time = result.resultsFinalizationTime.seconds
+                        if time.isFinite, time >= 0 {
+                            self.finalizedTranscriptThroughMS = max(self.finalizedTranscriptThroughMS,
+                                Int(min(time * 1000, Double(clock.milliseconds))))
+                        }
+                    }
                     let explicit = Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text)
                     guard self.echoGuard.accepts(start: span.startMS, end: span.endMS, text: span.text,
                         echoCancelled: self.echoCancelled, explicitlyAddressed: explicit) else { continue }
@@ -222,6 +247,7 @@ final class RoomAudio {
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
         analyzer = nil; transcriber = nil; detector = nil
         inputClock = nil; echoGuard = PlaybackEchoGuard()
+        finalizedTranscriptThroughMS = -1
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
