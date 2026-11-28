@@ -250,7 +250,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         playback.interrupt(reason: "stop_phrase", notifyServer: false); audio.endSpeechOutput(); speaking = false; level = 0
     }
     private func beginSpeechOutput(id: String) {
-        commitTask?.cancel(); turnParts = [:]; partial = ""
+        // Accepted user speech may already be waiting for its debounce. Keep
+        // that turn; the input gate rejects speaker echo before turn assembly.
         audio.beginSpeechOutput(text: state.messages.first(where: { $0.id == id })?.text ?? "")
         speaking = true
     }
