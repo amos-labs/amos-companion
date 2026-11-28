@@ -23,6 +23,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     let api: PlatformClient
     private let token: @Sendable (Bool) async throws -> String
     private let audio = RoomAudio()
+    private let delivery: ConversationAudioDelivery
     private let playback: PlatformPCMPlayer
     private let localVoice = AVSpeechSynthesizer()
     private var fallbackPlayer: AVAudioPlayer?
@@ -51,6 +52,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init()) {
         self.api = api; self.token = token; self.store = store
         playback = PlatformPCMPlayer(engine: audio.engine, maximumFrames: 1200)
+        delivery = ConversationAudioDelivery(audio: audio, playback: playback)
         super.init()
         localVoice.delegate = self
         audio.onLevel = { [weak self] in if self?.speaking == false { self?.level = $0 } }
@@ -289,15 +291,17 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                let generation = p["generation"]?.integer, generation >= state.highestGeneration,
                let index = p["index"]?.integer, p["sample_rate"]?.integer == 24_000, p["encoding"]?.string == "pcm_s16le",
                let encoded = p["pcm"]?.string, let data = Data(base64Encoded: encoded), data.count == 4800 {
-                if !heardAudio.contains(id) {
-                    voiceTask?.cancel(); fallbackPlayer?.stop(); localVoice.stopSpeaking(at: .immediate)
-                }
-                if generation > state.highestGeneration || playback.order.responseID != id {
+                do {
+                    guard try delivery.deliver(id: id, generation: generation, index: index,
+                                               bytes: data, capturing: microphoneActive) else { return }
+                    if !heardAudio.contains(id) {
+                        voiceTask?.cancel(); fallbackPlayer?.stop(); localVoice.stopSpeaking(at: .immediate)
+                    }
                     state.highestGeneration = generation
-                    _ = playback.begin(id: id, generation: generation)
+                    voiceResponseID = id; heardAudio.insert(id)
+                } catch {
+                    self.error = "AMOS could not start spoken replies. Check the audio output and try again."
                 }
-                voiceResponseID = id
-                heardAudio.insert(id); playback.append(id: id, generation: generation, index: index, data: data)
             }
             if event.type == "response.audio.done", let id = p["response_id"]?.string, let generation = p["generation"]?.integer {
                 playback.complete(id: id, generation: generation)
@@ -337,7 +341,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                         let next = part
                         pending = Task { try await self.fetchSpeech(session: session, response: id, part: next, epoch: currentEpoch) }
                     } else { pending = nil }
-                    if data.isEmpty { continue }
+                    guard !data.isEmpty else { throw APIError(status: 0, code: "empty_audio") }
                     let format = response.value(forHTTPHeaderField: "x-amos-audio-format") ?? "wav"
                     guard ["wav", "mp3"].contains(format) else { throw APIError(status: 0, code: "unsupported_audio") }
                     let player = try AVAudioPlayer(data: data); fallbackPlayer = player; speaking = true

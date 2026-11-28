@@ -1,3 +1,18 @@
+# Voice recovery acceptance — build 0.3.0 (12)
+
+68 simulator tests pass; they verify the app's output lifecycle and transport behavior, not audible output on an iPhone. Backend Meeting improvements must be verified separately after their deployment.
+
+1. In Conversation with spoken replies enabled, ask a short question using the microphone. Pause the microphone, type another question on the same connection, and verify the second reply is audible.
+2. Toggle spoken replies off/on, then ask again. Verify only one voice source plays.
+3. Interrupt a reply and ask a follow-up. Verify the new generation plays instead of being cancelled by a notification about the old one.
+4. Pause the microphone while keeping the socket open, then receive a reply after a signed approval; audio output should restart without capture resuming.
+5. Check quiet mode, media volume, speaker/headphone route and phone-call interruptions. Capture still requires explicit resumption after a system interruption.
+6. In Meeting, ask an ordinary question and a follow-up tied to earlier room context. An unavailable answer service must say so after the backend fix; a repeated question is not a successful answer. Check arithmetic, a clear summary, and an unknown company fact. Do not call answer quality accepted from a canned provider fixture.
+
+The prior build acceptance records follow.
+
+---
+
 # Combined app acceptance — build 0.3.0 (11)
 
 Build 11 combines the previously verified Conversation path with PR #2's read-only Coding reviews. All 63 simulator tests pass; the signed iPhone archive and signature verification pass. These checks do not establish real-account Coding sync or physical-phone behavior.

@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (11), combined Conversation and Coding review build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (12), Conversation voice-recovery build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build 12 fixes a silent Conversation path after microphone pause: each live audio frame prepares output again before it can be marked delivered. Replacing an older Conversation generation no longer echoes an interruption that can cancel the new server reply; Meeting's existing notifications remain unchanged. An empty stored speech response now triggers the existing system-voice fallback. All 68 simulator tests pass. Acoustic behavior still needs a physical-phone check. Meeting answer-quality changes are a separate backend revision and are not included in this iPhone binary.
 
 Build 11 combines the Conversation integration with the Coding review feature merged in PR #2. A single tab bar contains Conversation, Work, Coding, and Account. Coding requests use the shared refresh flow and origin guard; account/company changes invalidate in-flight requests and recreate the review screen so previous lists and details cannot remain visible. The signed archive builds and passes deep/strict signature verification. All 63 tests passed on an iOS 26.5 simulator with Xcode 26.6; real-account Coding sync and combined phone acceptance remain separate checks.
 
@@ -39,7 +41,7 @@ In Meeting, a silent platform reply reports a voice-service problem. Conversatio
 
 The shared scheme builds the app, its Live Activity extension, and unit tests. Simulator builds use ad-hoc signing with simulator-only entitlements so Keychain works; do not disable code signing when testing sign-in. Xcode’s default DerivedData directory is suitable. If Documents file-provider metadata causes a resource-fork signing error, use a DerivedData path under /private/tmp rather than the Documents workspace. No package installation is needed. Backend URL is `AMOS_PLATFORM_URL` in the app target's build settings, expanded through `Configuration/Info.plist`; only HTTPS is accepted. The bundle identifier is `com.amoslabs.meetingcompanion`, and the extension is `.activity`.
 
-The current signed Release archive is `AMOSMeetingCompanion-0.3.0-11.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
+The current signed Release archive is `AMOSMeetingCompanion-0.3.0-12.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
 
 Build 0.3.0 (11) was uploaded to App Store Connect under Nuvola Networks LLC on November 21, 2026. Apple accepted it, completed processing, and App Store Connect confirms access for the existing Team internal group (two testers). `Configuration/ExportOptions.plist` remains an export-only configuration; the upload used separate temporary options.
 

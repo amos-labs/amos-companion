@@ -27,9 +27,9 @@ final class PlatformPCMPlayer {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
     }
-    @discardableResult func begin(id: String, generation: Int) -> Bool {
+    @discardableResult func begin(id: String, generation: Int, notifyServerOnReplacement: Bool = true) -> Bool {
         guard generation > order.generation else { return false }
-        if !order.stopped { interrupt(reason: "correction") }
+        if !order.stopped { interrupt(reason: "correction", notifyServer: notifyServerOnReplacement) }
         player.stop()
         _ = order.begin(id: id, generation: generation)
         scheduled = 0; finished = 0; done = false; first = false; heardNonzero = false
