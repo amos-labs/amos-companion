@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (13), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (14), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build 14 rejects delayed speaker echo using capture timestamps shared with the recognizer. It filters output fragments before turn assembly in both modes and uses accepted transcripts for barge-in. Brisk is eased to 1.15× for a more natural pace; actual perceived voice quality and acoustic echo rejection still need a phone check. All 76 simulator tests pass, including delayed echo, allowed follow-ups and interruptions, and offline PCM duration/pitch. See the build 14 acceptance checklist.
 
 Build 13 adds a shared speaking pace preference under Account → Voice, defaulting to Brisk (1.25×). Standard and Fast (1.5×) are available. All 70 simulator tests pass, including offline rendering of the actual PCM player graph at all three rates to verify shorter output with preserved pitch. Phone streaming cadence and acoustics remain acceptance checks.
 

@@ -28,12 +28,15 @@ private final class AnalyzerInputBridge: @unchecked Sendable {
     let format: AVAudioFormat
     let converter: AVAudioConverter
     let onLevel: @Sendable (Double) -> Void
+    let clock: SpeechInputClock
     private var meterTick = 0
     init?(source: AVAudioFormat, destination: AVAudioFormat,
-          continuation: AsyncStream<AnalyzerInput>.Continuation, onLevel: @escaping @Sendable (Double) -> Void) {
+          continuation: AsyncStream<AnalyzerInput>.Continuation, clock: SpeechInputClock,
+          onLevel: @escaping @Sendable (Double) -> Void) {
         guard let converter = AVAudioConverter(from: source, to: destination) else { return nil }
         self.converter = converter; self.format = destination; self.continuation = continuation
         self.onLevel = onLevel
+        self.clock = clock
     }
     func feed(_ input: AVAudioPCMBuffer) {
         meterTick += 1
@@ -52,7 +55,9 @@ private final class AnalyzerInputBridge: @unchecked Sendable {
             status.pointee = .haveData; return buffer
         }
         if error == nil, status != .error, output.frameLength > 0 {
-            continuation.yield(AnalyzerInput(buffer: output))
+            let start = clock.advance(frames: Int64(output.frameLength))
+            continuation.yield(AnalyzerInput(buffer: output,
+                bufferStartTime: CMTime(value: start, timescale: CMTimeScale(clock.sampleRate))))
         }
     }
 }
@@ -88,6 +93,17 @@ final class RoomAudio {
     private var tasks: [Task<Void, Never>] = []
     private var hasTap = false
     private var epoch = UUID()
+    private var inputClock: SpeechInputClock?
+    private var echoGuard = PlaybackEchoGuard()
+
+    func beginSpeechOutput(text: String) {
+        guard let inputClock else { return }
+        echoGuard.begin(at: inputClock.milliseconds, text: text)
+    }
+    func updateSpeechOutput(text: String) { echoGuard.update(text: text) }
+    func endSpeechOutput() {
+        if let inputClock { echoGuard.end(at: inputClock.milliseconds) }
+    }
 
     func startPlaybackOnlyIfNeeded(microphoneActive: Bool) throws {
         if !microphoneActive { try startPlaybackOnly() }
@@ -147,10 +163,12 @@ final class RoomAudio {
     func startCapture() throws {
         guard !capturing, let analyzer, let transcriber, let detector, let analyzerFormat else { throw RoomAudioError.input }
         let currentEpoch = UUID(); epoch = currentEpoch
+        let clock = SpeechInputClock(sampleRate: Int64(analyzerFormat.sampleRate))
+        inputClock = clock; echoGuard = PlaybackEchoGuard()
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         self.continuation = continuation
         let native = engine.inputNode.outputFormat(forBus: 0)
-        guard let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation,
+        guard let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation, clock: clock,
             onLevel: { [weak self] level in
                 Task { @MainActor in
                     guard let self, self.epoch == currentEpoch else { return }
@@ -167,6 +185,9 @@ final class RoomAudio {
                     let span = TranscriptSpan(text: String(result.text.characters),
                         startMS: max(0, Int(result.range.start.seconds * 1000)),
                         endMS: max(0, Int(CMTimeRangeGetEnd(result.range).seconds * 1000)), isFinal: result.isFinal)
+                    let explicit = Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text)
+                    guard self.echoGuard.accepts(start: span.startMS, end: span.endMS, text: span.text,
+                        echoCancelled: self.echoCancelled, explicitlyAddressed: explicit) else { continue }
                     self.onTranscript?(span)
                 }
             } catch { if !Task.isCancelled, self?.epoch == currentEpoch { self?.onFailure?(error) } }
@@ -200,6 +221,7 @@ final class RoomAudio {
         tasks.forEach { $0.cancel() }; tasks = []
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
         analyzer = nil; transcriber = nil; detector = nil
+        inputClock = nil; echoGuard = PlaybackEchoGuard()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

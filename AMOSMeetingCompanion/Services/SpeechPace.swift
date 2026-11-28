@@ -2,7 +2,7 @@ import AVFoundation
 
 enum SpeechPace: Double, CaseIterable, Identifiable {
     case standard = 1.0
-    case brisk = 1.25
+    case brisk = 1.15
     case fast = 1.5
 
     static let storageKey = "amos.speechPace"
@@ -13,7 +13,7 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .standard: "Standard · 1×"
-        case .brisk: "Brisk · 1.25×"
+        case .brisk: "Brisk · 1.15×"
         case .fast: "Fast · 1.5×"
         }
     }
@@ -24,7 +24,7 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
         // Apple's synthesis rate is not a linear duration multiplier.
         switch selected() {
         case .standard: utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        case .brisk: utterance.rate = 0.58
+        case .brisk: utterance.rate = 0.55
         case .fast: utterance.rate = 0.65
         }
         return utterance

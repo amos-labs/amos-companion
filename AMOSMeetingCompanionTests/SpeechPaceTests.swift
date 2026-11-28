@@ -20,7 +20,7 @@ final class SpeechPaceTests: XCTestCase {
         let normal = try render(.standard)
         let brisk = try render(.brisk)
         let fast = try render(.fast)
-        XCTAssertEqual(brisk.duration / normal.duration, 0.8, accuracy: 0.06)
+        XCTAssertEqual(brisk.duration / normal.duration, 1 / 1.15, accuracy: 0.06)
         XCTAssertEqual(fast.duration / normal.duration, 2.0 / 3.0, accuracy: 0.06)
         XCTAssertEqual(normal.frequency, 440, accuracy: 12)
         XCTAssertEqual(brisk.frequency, normal.frequency, accuracy: 12)

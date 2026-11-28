@@ -1,3 +1,16 @@
+# Speaker-echo acceptance — build 0.3.0 (14)
+
+The recognizer now receives an explicit input-sample timeline. Playback windows on that same timeline reject delayed loudspeaker transcripts before they can become user messages in either mode. Matching output fragments are filtered even on an echo-cancelled route. Voice activity alone no longer interrupts AMOS; an accepted partial transcript triggers barge-in. Explicit wake/stop remains available on uncancelled input. Capture after the short acoustic tail is accepted even if it quotes a previous reply.
+
+Brisk is now 1.15× rather than 1.25× after the user's report that build 13 sounded less human. Account → Voice retains Standard and Fast. Build 13's persisted 1.25 preference migrates to the gentler Brisk value. PCM time stretching uses more segment overlap; offline tone rendering checks duration and pitch, not perceived human likeness.
+
+1. In Conversation, ask a question, then remain silent through and after the answer. No new You message or self-answer should appear. Repeat for several replies, short and long, and with phone-speaker volume high.
+2. Ask a follow-up once after the answer. It should be accepted without repeating. Confirm Stop and “Hey AMOS, …” during playback. On an echo-cancelled route, try a different spoken interruption. Repeat with AirPods and a speaker route change.
+3. Repeat in Meeting, including the eight-second follow-up window. Assistant audio must not become a room transcript or a new addressed turn.
+4. Compare Standard and Brisk using actual speech. Verify the final word, sentence gaps, microphone-pause recovery, and only one voice source playing. Tone tests cannot establish natural cadence or real acoustic echo rejection.
+
+---
+
 # Speaking pace acceptance — build 0.3.0 (13)
 
 The default is Brisk (1.25×). Account → Voice → Speaking speed also offers Standard (1×) and Fast (1.5×); the preference applies to the next reply in either mode. Streamed PCM uses pitch-independent time stretching, downloaded speech uses rate-enabled playback, and on-device fallback uses a faster synthesis rate (Apple’s synthesis rate is not a linear speed multiplier).

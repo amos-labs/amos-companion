@@ -7,6 +7,7 @@ final class PlatformPCMPlayer {
     var onStarted: (() -> Void)?
     var onFinished: ((Bool) -> Void)?
     var onInterrupted: ((String) -> Void)?
+    var onStopped: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     private var voiceGain = PCMVoiceGain()
     private let maximumFrames: Int
@@ -31,6 +32,7 @@ final class PlatformPCMPlayer {
         engine.attach(timePitch)
         timePitch.rate = (pace ?? SpeechPace.selected()).playbackRate
         timePitch.pitch = 0
+        timePitch.overlap = 16
         engine.connect(player, to: timePitch, format: format)
         engine.connect(timePitch, to: engine.mainMixerNode, format: format)
     }
@@ -108,10 +110,12 @@ final class PlatformPCMPlayer {
         onFinished?(heardNonzero)
     }
     func interrupt(reason: String, notifyServer: Bool = true) {
+        let wasActive = !order.stopped
         player.stop(); gap?.cancel(); cap?.cancel()
         onLevel?(0)
         if !order.stopped, notifyServer { emit("playback.interrupted", reason: reason) }
         order.stop()
+        if wasActive { onStopped?() }
         if reason == "gap" || reason == "cap" { onInterrupted?(reason) }
     }
     func reset() { interrupt(reason: "stop_phrase"); order = PlaybackOrder(maximumFrames: maximumFrames) }

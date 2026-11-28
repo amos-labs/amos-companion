@@ -38,6 +38,7 @@ final class CompanionModel {
     private let browserSignIn = BrowserSignIn()
     private let audio = RoomAudio()
     private let playback: PlatformPCMPlayer
+    private var spokenReplyText = ""
     private let activity = MeetingLiveActivity()
     private var identity: LoginResponse?
     private var connection: CompanionConnection?
@@ -82,13 +83,19 @@ final class CompanionModel {
         CompanionConnection.removeAbandonedOutboxes()
         audio.onLevel = { [weak self] in self?.inputLevel = $0 }
         playback.onLevel = { [weak self] in self?.outputLevel = $0 }
+        playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] in self?.voiceActivity($0) }
         audio.onFailure = { [weak self] _ in self?.captureFailed() }
         playback.onEvent = { [weak self] type, payload in self?.connection?.record(type, payload) }
-        playback.onStarted = { [weak self] in self?.session.dialogue = .speaking; self?.refreshActivity() }
+        playback.onStarted = { [weak self] in
+            guard let self else { return }
+            self.audio.beginSpeechOutput(text: self.spokenReplyText)
+            self.session.dialogue = .speaking; self.refreshActivity()
+        }
         playback.onFinished = { [weak self] audible in
             guard let self else { return }
+            self.audio.endSpeechOutput()
             self.voiceAvailable = audible
             if !audible {
                 self.error = "AMOS returned no audible reply. Ask the platform team to check the voice service."
@@ -96,6 +103,7 @@ final class CompanionModel {
             self.openFollowUp(acknowledge: false)
         }
         playback.onInterrupted = { [weak self] _ in
+            self?.audio.endSpeechOutput()
             self?.session.dialogue = .following; self?.refreshActivity()
         }
         Task { [weak self] in
@@ -471,11 +479,7 @@ final class CompanionModel {
     private func voiceActivity(_ speaking: Bool) {
         if speaking {
             commitTask?.cancel()
-            if playback.isSpeaking, audio.echoCancelled {
-                playback.interrupt(reason: "barge_in")
-                session.dialogue = .interrupted
-                deadline = Date().addingTimeInterval(Double(followUpSeconds))
-            }
+            // Accepted partial transcripts perform barge-in after echo filtering.
         } else if !turnParts.isEmpty { scheduleCommit(delayMS: 400) }
     }
     private func scheduleCommit(delayMS: Int = 700) {
@@ -540,6 +544,7 @@ final class CompanionModel {
             guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,
                   let generation = p["generation"]?.integer else { return }
             commitTask?.cancel(); turnParts = [:]; followUp?.cancel(); deadline = .distantPast
+            spokenReplyText = p["text"]?.string ?? ""
             if playback.begin(id: id, generation: generation) { session.dialogue = .preparingReply }
         case "response.audio":
             guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,

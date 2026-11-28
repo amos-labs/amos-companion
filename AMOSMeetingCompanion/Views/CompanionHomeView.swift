@@ -173,6 +173,10 @@ struct AccountView: View {
                 }
                 Section { Button("Sign out", role: .destructive) { model.signOut() } }
             }.navigationTitle("Account")
+                .onAppear {
+                    // Migrate build 13's brisk value to the gentler default.
+                    if SpeechPace(rawValue: speechPace) == nil { speechPace = SpeechPace.brisk.rawValue }
+                }
         }
     }
 }

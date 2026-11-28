@@ -47,5 +47,17 @@ final class ConversationAudioDeliveryTests: XCTestCase {
         XCTAssertTrue(player.begin(id: "new", generation: 2))
         XCTAssertEqual(interruptions, 1)
     }
+    @MainActor func testManualStopsEndTheEchoWindowExactlyOnce() {
+        for reason in ["stop_phrase", "barge_in", "correction", "gap", "cap"] {
+            let engine = AVAudioEngine()
+            let player = PlatformPCMPlayer(engine: engine)
+            var stopped = 0
+            player.onStopped = { stopped += 1 }
+            XCTAssertTrue(player.begin(id: "reply", generation: 1))
+            player.interrupt(reason: reason)
+            player.interrupt(reason: reason)
+            XCTAssertEqual(stopped, 1, reason)
+        }
+    }
 
 }
