@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (15), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (16), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build 16 adds immediate Hearing you feedback, one foreground haptic per accepted voice turn, a pinned live transcript, and a Send action for the recognized speech. Turn submission waits through speech and short hesitations instead of committing on a 400 ms detector gap. Assistant replies render inline Markdown/bullets and hide known private interruption markers; stored event data stays unchanged. The speaking status identifies AMOS voice versus iPhone fallback. All 82 local tests pass. Native voice naturalness is still unresolved; see docs/VOICE_SERVICE_HANDOFF.md.
 
 Build 15 narrows acoustic-tail filtering: a fresh question immediately after output is accepted, including a 100 ms capture/playback boundary tolerance, while matching speaker echo remains rejected. It retains build 14’s 1.15× Brisk default and all prior voice fixes.
 

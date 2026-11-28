@@ -1,3 +1,15 @@
+# Input acknowledgment and rendering — build 0.3.0 (16)
+
+1. Speak a question. The first accepted words should show Hearing you, one light haptic in the foreground, and the live transcript beside the microphone. Thinking should follow submission. Do not interpret Thinking as a server execution result.
+2. Pause briefly after “Could you help me with the…” and continue with “proposal for Friday.” The app should send one complete question, not the fragment. Send can submit the recognized words explicitly. A complete final result normally waits one second of quiet; a hanging connector gets 2.2 seconds; missing-final recognition has a bounded fallback.
+3. In a reply with bullets/bold, verify clean formatting. Interrupt it: show Reply stopped, without the server’s private bracketed history note. The stored events and replay cursor must remain intact.
+4. During speech, note AMOS voice or iPhone voice beneath the status. This distinguishes native service output from a local fallback when reporting unnatural speech. It does not identify the deployed Qwen speaker/model.
+5. Repeat build 15’s no-self-hearing and immediate-follow-up test. The user confirmed that test passed on build 15; build 16 requires a new combined phone check.
+
+Native voice quality remains a separate speech-cell task; no speaker or native synthesis style was changed in this build.
+
+---
+
 # Immediate follow-up acceptance — build 0.3.0 (15)
 
 Build 15 keeps matching-echo rejection during the short ring-out period while accepting a different question that begins immediately after the reply (with 100 ms capture/playback timestamp tolerance). This corrects build 14's broader acoustic-tail guard.
