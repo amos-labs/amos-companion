@@ -1,3 +1,11 @@
+# Immediate follow-up acceptance — build 0.3.0 (15)
+
+Build 15 keeps matching-echo rejection during the short ring-out period while accepting a different question that begins immediately after the reply (with 100 ms capture/playback timestamp tolerance). This corrects build 14's broader acoustic-tail guard.
+
+Ask a question, stay silent through the answer, then ask a different follow-up as soon as it finishes. Verify there is no self-created You message, and the follow-up is accepted once. Repeat after Stop and across several turns. This supplements the build 14 acoustic checklist below; all physical-phone acceptance remains separate from simulator rules tests.
+
+---
+
 # Speaker-echo acceptance — build 0.3.0 (14)
 
 The recognizer now receives an explicit input-sample timeline. Playback windows on that same timeline reject delayed loudspeaker transcripts before they can become user messages in either mode. Matching output fragments are filtered even on an echo-cancelled route. Voice activity alone no longer interrupts AMOS; an accepted partial transcript triggers barge-in. Explicit wake/stop remains available on uncancelled input. Capture after the short acoustic tail is accepted even if it quotes a previous reply.

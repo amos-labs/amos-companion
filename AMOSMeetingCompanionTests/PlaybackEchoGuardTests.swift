@@ -15,6 +15,13 @@ final class PlaybackEchoGuardTests: XCTestCase {
             echoCancelled: false, explicitlyAddressed: false))
         XCTAssertTrue(guarder.accepts(start: 5300, end: 6200, text: "What is eighteen times twenty four?",
             echoCancelled: false, explicitlyAddressed: false))
+        // A quick human follow-up must not be swallowed by acoustic ring-out.
+        XCTAssertTrue(guarder.accepts(start: 5050, end: 5900, text: "What time is it?",
+            echoCancelled: false, explicitlyAddressed: false))
+        XCTAssertTrue(guarder.accepts(start: 4950, end: 5900, text: "What time is it?",
+            echoCancelled: false, explicitlyAddressed: false))
+        XCTAssertFalse(guarder.accepts(start: 5050, end: 5200, text: "work on",
+            echoCancelled: false, explicitlyAddressed: false))
     }
     func testEchoCancelledRouteStillRejectsLeakedPrefixAndSuffixButAllowsBargeIn() {
         var guarder = PlaybackEchoGuard()

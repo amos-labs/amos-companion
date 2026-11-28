@@ -21,13 +21,16 @@ struct PlaybackEchoGuard {
     }
     mutating func end(at milliseconds: Int) {
         guard !windows.isEmpty, windows[windows.count - 1].end == nil else { return }
-        windows[windows.count - 1].end = max(windows[windows.count - 1].start, milliseconds + 250)
+        windows[windows.count - 1].end = max(windows[windows.count - 1].start, milliseconds)
     }
     func accepts(start: Int, end: Int, text: String, echoCancelled: Bool, explicitlyAddressed: Bool) -> Bool {
-        for window in windows where end > window.start && start < (window.end ?? Int.max) {
+        for window in windows where end > window.start && start < (window.end.map { $0 + 250 } ?? Int.max) {
             // Even an echo-cancelled route can leak recognisable output.
             if Self.isEcho(text, of: window.text, minimumWords: explicitlyAddressed ? 3 : 1) { return false }
-            if !echoCancelled && !explicitlyAddressed { return false }
+            // The acoustic tail filters matching echo, not a fresh question.
+            // Allow a small capture/playback timestamp skew at the boundary.
+            let beganDuringOutput = window.end.map { start < $0 - 100 } ?? true
+            if !echoCancelled && !explicitlyAddressed && beganDuringOutput { return false }
         }
         return true
     }
