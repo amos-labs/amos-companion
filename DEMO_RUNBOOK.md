@@ -1,3 +1,11 @@
+# Natural native playback — build0.3.0(18)
+
+Hold publication until backend PR1337's native profile passes live rollout checks. On upgrading from the old default Brisk setting, Account→Voice should select Natural1× once. An existing Fast preference remains. Choose Brisk, relaunch and verify that the new choice persists. At Natural1×, listen for original voice timing without the phone's speed effect, then repeat at optional Brisk/Fast. Test Meeting and Conversation replies, interruption and one immediate follow-up.
+
+All86 local tests pass, including real offline PCM duration/pitch and preference migration. The server's naturalness, serious tone and brisk pace are not accepted solely by these tests. Compare the private before/after synthetic WAVs from the native rollout, then listen on the actual iPhone. The backend rollout remains separately reviewed and gated; build17 is the currently available TestFlight build until18 is uploaded and processed.
+
+---
+
 # Follow-up status ordering — build 0.3.0 (17)
 
 Interrupt an answer with a new question. Hearing you should acknowledge the words, then Thinking must remain visible while that follow-up waits, even if the older response.done arrives in between. A server rejection should show its sentence and clear the pending state. Repeat the build 16 pause/formatting/source-label checks below.

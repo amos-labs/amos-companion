@@ -131,7 +131,7 @@ struct WorkItemView: View {
 
 struct AccountView: View {
     @Bindable var model: CompanionModel
-    @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.brisk.rawValue
+    @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.standard.rawValue
     var body: some View {
         NavigationStack {
             List {
@@ -158,7 +158,7 @@ struct AccountView: View {
                             Text(pace.label).tag(pace.rawValue)
                         }
                     }
-                    Text("Applies to the next spoken reply in Conversation and Meeting.")
+                    Text("AMOS uses a natural, brisk speaking pace. Choose extra playback speed if you prefer. Applies to the next reply.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Secure decisions") {
@@ -174,8 +174,7 @@ struct AccountView: View {
                 Section { Button("Sign out", role: .destructive) { model.signOut() } }
             }.navigationTitle("Account")
                 .onAppear {
-                    // Migrate build 13's brisk value to the gentler default.
-                    if SpeechPace(rawValue: speechPace) == nil { speechPace = SpeechPace.brisk.rawValue }
+                    speechPace = SpeechPace.selected().rawValue
                 }
         }
     }

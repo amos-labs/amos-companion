@@ -3,13 +3,31 @@ import AVFoundation
 @testable import AMOSMeetingCompanion
 
 final class SpeechPaceTests: XCTestCase {
-    func testFreshAndInvalidPreferencesUseBriskPace() throws {
+    func testFreshAndInvalidPreferencesUseNaturalTiming() throws {
         let name = "SpeechPaceTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(SpeechPace.selected(in: defaults), .brisk)
+        XCTAssertEqual(SpeechPace.selected(in: defaults), .standard)
         defaults.set(100, forKey: SpeechPace.storageKey)
+        XCTAssertEqual(SpeechPace.selected(in: defaults), .standard)
+        defaults.set(1.5, forKey: SpeechPace.storageKey)
+        XCTAssertEqual(SpeechPace.selected(in: defaults), .fast)
+    }
+
+    func testLegacyBriskMigratesOnceThenRespectsANewBriskChoice() throws {
+        let name = "SpeechPaceTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(1.15, forKey: SpeechPace.storageKey)
+        XCTAssertEqual(SpeechPace.selected(in: defaults), .standard)
+        defaults.set(1.15, forKey: SpeechPace.storageKey)
         XCTAssertEqual(SpeechPace.selected(in: defaults), .brisk)
+    }
+
+    func testNativeMigrationPreservesExplicitFastPreference() throws {
+        let name = "SpeechPaceTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(1.5, forKey: SpeechPace.storageKey)
         XCTAssertEqual(SpeechPace.selected(in: defaults), .fast)
     }

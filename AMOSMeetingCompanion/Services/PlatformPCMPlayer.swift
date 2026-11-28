@@ -31,6 +31,7 @@ final class PlatformPCMPlayer {
         engine.attach(player)
         engine.attach(timePitch)
         timePitch.rate = (pace ?? SpeechPace.selected()).playbackRate
+        timePitch.bypass = timePitch.rate == 1
         timePitch.pitch = 0
         timePitch.overlap = 16
         engine.connect(player, to: timePitch, format: format)
@@ -41,6 +42,7 @@ final class PlatformPCMPlayer {
         if !order.stopped { interrupt(reason: "correction", notifyServer: notifyServerOnReplacement) }
         player.stop()
         timePitch.rate = (pace ?? SpeechPace.selected()).playbackRate
+        timePitch.bypass = timePitch.rate == 1
         _ = order.begin(id: id, generation: generation)
         scheduled = 0; finished = 0; done = false; first = false; heardNonzero = false
         voiceGain = PCMVoiceGain()

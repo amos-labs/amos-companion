@@ -387,8 +387,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     let format = response.value(forHTTPHeaderField: "x-amos-audio-format") ?? "wav"
                     guard ["wav", "mp3"].contains(format) else { throw APIError(status: 0, code: "unsupported_audio") }
                     let player = try AVAudioPlayer(data: data)
-                    player.enableRate = true
-                    player.rate = SpeechPace.selected().playbackRate
+                    let pace = SpeechPace.selected()
+                    player.enableRate = pace != .standard
+                    player.rate = pace.playbackRate
                     fallbackPlayer = player; beginSpeechOutput(id: id)
                     guard player.play() else { throw APIError(status: 0, code: "audio_playback") }
                     while player.isPlaying, !Task.isCancelled { try await Task.sleep(for: .milliseconds(80)) }

@@ -6,13 +6,22 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
     case fast = 1.5
 
     static let storageKey = "amos.speechPace"
+    static let nativeProfileKey = "amos.nativeSpeechPaceMigrated"
     static func selected(in defaults: UserDefaults = .standard) -> SpeechPace {
-        SpeechPace(rawValue: defaults.double(forKey: storageKey)) ?? .brisk
+        if !defaults.bool(forKey: nativeProfileKey) {
+            // Older builds supplied Brisk automatically. The native voice now
+            // controls its own pace; retain the explicit Fast option and let
+            // users select additional acceleration again after this migration.
+            let previous = SpeechPace(rawValue: defaults.double(forKey: storageKey))
+            if previous != .fast { defaults.set(SpeechPace.standard.rawValue, forKey: storageKey) }
+            defaults.set(true, forKey: nativeProfileKey)
+        }
+        return SpeechPace(rawValue: defaults.double(forKey: storageKey)) ?? .standard
     }
     var id: Double { rawValue }
     var label: String {
         switch self {
-        case .standard: "Standard · 1×"
+        case .standard: "Natural · 1×"
         case .brisk: "Brisk · 1.15×"
         case .fast: "Fast · 1.5×"
         }

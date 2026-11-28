@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (17), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (18), faster spoken replies and Conversation voice recovery. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build18 prepares original native playback timing for the professional/brisk server voice in backend PR1337. Natural1× is the default; older automatic Brisk/invalid values migrate once, explicit Fast is retained, and a new Brisk choice is respected afterward. At1× the PCM time-pitch unit and downloaded-audio speed effect are bypassed. All86 local app tests pass. Release is held until the new server profile passes live rollout checks; perceived voice quality still requires listening.
 
 Build 17 preserves a newer follow-up’s Thinking state when the interrupted older reply finishes. A genuine rejection still clears busy state and shows its notice. It retains build 16’s hearing acknowledgment, complete-turn timing, rendering and voice-source labels.
 
