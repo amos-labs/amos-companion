@@ -129,7 +129,11 @@ final class RoomAudio {
               let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
             throw RoomAudioError.unsupported
         }
-        let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+        var preset = SpeechTranscriber.Preset.timeIndexedProgressiveTranscription
+        // Keep live captions and capture timestamps, but allow the larger
+        // recognition context instead of Apple's lower-accuracy fast mode.
+        preset.reportingOptions.remove(.fastResults)
+        let transcriber = SpeechTranscriber(locale: locale, preset: preset)
         let detector = SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true)
         let modules: [any SpeechModule] = [transcriber, detector]
         do {
