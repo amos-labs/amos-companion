@@ -26,7 +26,8 @@ struct PlaybackEchoGuard {
     func accepts(start: Int, end: Int, text: String, echoCancelled: Bool, explicitlyAddressed: Bool) -> Bool {
         for window in windows where end > window.start && start < (window.end.map { $0 + 250 } ?? Int.max) {
             // Even an echo-cancelled route can leak recognisable output.
-            if Self.isEcho(text, of: window.text, minimumWords: explicitlyAddressed ? 3 : 1) { return false }
+            if Self.isEcho(text, of: window.text, minimumWords: explicitlyAddressed ? 3 : 1,
+                           allowRecognitionDrift: !explicitlyAddressed) { return false }
             // The acoustic tail filters matching echo, not a fresh question.
             // Allow a small capture/playback timestamp skew at the boundary.
             let beganDuringOutput = window.end.map { start < $0 - 100 } ?? true
@@ -34,12 +35,33 @@ struct PlaybackEchoGuard {
         }
         return true
     }
-    private static func isEcho(_ text: String, of spoken: String, minimumWords: Int) -> Bool {
+    private static func isEcho(_ text: String, of spoken: String, minimumWords: Int,
+                               allowRecognitionDrift: Bool) -> Bool {
         let heard = tokens(text), source = tokens(spoken)
         guard heard.count >= minimumWords, source.count >= heard.count else { return false }
         return (0...(source.count - heard.count)).contains { start in
-            Array(source[start..<(start + heard.count)]) == heard
+            let segment = Array(source[start..<(start + heard.count)])
+            if segment == heard { return true }
+            // On an echo-cancelled route, one misrecognized vowel or suffix
+            // must not turn an otherwise matching phrase into a barge-in.
+            // Keep short speech and explicit wake/stop requests exact-only.
+            guard allowRecognitionDrift, heard.count >= 5 else { return false }
+            let differences = zip(segment, heard).filter { pair in pair.0 != pair.1 }
+            return differences.count == 1 && oneEditApart(differences[0].0, differences[0].1)
         }
+    }
+    private static func oneEditApart(_ first: String, _ second: String) -> Bool {
+        let a = Array(first), b = Array(second)
+        guard min(a.count, b.count) >= 3, abs(a.count - b.count) <= 1 else { return false }
+        var i = 0, j = 0, edits = 0
+        while i < a.count, j < b.count {
+            if a[i] == b[j] { i += 1; j += 1; continue }
+            edits += 1
+            if edits > 1 { return false }
+            if a.count >= b.count { i += 1 }
+            if b.count >= a.count { j += 1 }
+        }
+        return edits + (a.count - i) + (b.count - j) <= 1
     }
     private static func tokens(_ text: String) -> [String] {
         text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)

@@ -1,8 +1,14 @@
+# Misheard speaker echo — build 0.3.0 (19)
+
+While AMOS speaks, stay silent and check that a slightly misrecognized echo does not cut the answer off. Then interrupt with “Hey Amos stop” and ask a different question. After it finishes, ask a follow-up immediately. All88 simulator tests pass, including the captured-time “long/lung” regression, explicit stop, new speech and later quotation; real acoustic/device acceptance is still pending. This guard does not rewrite user transcripts or fix arbitrary pronunciation.
+
+---
+
 # Natural native playback — build0.3.0(18)
 
-Hold publication until backend PR1337's native profile passes live rollout checks. On upgrading from the old default Brisk setting, Account→Voice should select Natural1× once. An existing Fast preference remains. Choose Brisk, relaunch and verify that the new choice persists. At Natural1×, listen for original voice timing without the phone's speed effect, then repeat at optional Brisk/Fast. Test Meeting and Conversation replies, interruption and one immediate follow-up.
+Build18 is available in the existing internal TestFlight Team. Native v1 passed live checks; the user rejected its pace, and the v2 native retune is pending separate checks. On upgrading from the old default Brisk setting, Account→Voice should select Natural1× once. An existing Fast preference remains. Choose Brisk, relaunch and verify that the new choice persists. At Natural1×, listen for original voice timing without the phone's speed effect, then repeat at optional Brisk/Fast. Test Meeting and Conversation replies, interruption and one immediate follow-up.
 
-All86 local tests pass, including real offline PCM duration/pitch and preference migration. The server's naturalness, serious tone and brisk pace are not accepted solely by these tests. Compare the private before/after synthetic WAVs from the native rollout, then listen on the actual iPhone. The backend rollout remains separately reviewed and gated; build17 is the currently available TestFlight build until18 is uploaded and processed.
+All86 local tests pass, including real offline PCM duration/pitch and preference migration. The server's naturalness, serious tone and brisk pace are not accepted solely by these tests. Compare the private before/after synthetic WAVs from the native rollout, then listen on the actual iPhone. The backend rollout remains separately reviewed and gated; build18 is available in TestFlight.
 
 ---
 

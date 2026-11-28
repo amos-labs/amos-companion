@@ -56,4 +56,31 @@ final class PlaybackEchoGuardTests: XCTestCase {
         XCTAssertEqual(clock.milliseconds, 150)
         XCTAssertEqual(SpeechInputClock(sampleRate: 24_000).milliseconds, 0)
     }
+
+    func testOneMisrecognizedWordInLeakedOutputDoesNotInterruptTheReply() {
+        var guarder = PlaybackEchoGuard()
+        guarder.begin(at: 1000, text: "Please review the long proposal before Friday.")
+        XCTAssertFalse(guarder.accepts(start: 1500, end: 2200,
+            text: "Please review the lung proposal before Friday",
+            echoCancelled: true, explicitlyAddressed: false))
+        guarder.end(at: 3000)
+        XCTAssertFalse(guarder.accepts(start: 1600, end: 2800,
+            text: "Please review the lung proposal before Friday",
+            echoCancelled: true, explicitlyAddressed: false))
+    }
+
+    func testNearEchoStillAllowsNewQuestionsExplicitAddressingAndLaterQuotation() {
+        var guarder = PlaybackEchoGuard()
+        guarder.begin(at: 1000, text: "Please review the long proposal before Friday.")
+        for text in ["What about the budget", "Actually use the shorter proposal", "lung"] {
+            XCTAssertTrue(guarder.accepts(start: 1500, end: 2200, text: text,
+                echoCancelled: true, explicitlyAddressed: false))
+        }
+        XCTAssertTrue(guarder.accepts(start: 1500, end: 2200,
+            text: "Hey Amos stop speaking", echoCancelled: true, explicitlyAddressed: true))
+        guarder.end(at: 3000)
+        XCTAssertTrue(guarder.accepts(start: 3350, end: 4000,
+            text: "Please review the lung proposal before Friday",
+            echoCancelled: true, explicitlyAddressed: false))
+    }
 }
