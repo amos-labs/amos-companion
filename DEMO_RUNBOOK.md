@@ -1,3 +1,9 @@
+# Follow-up status ordering — build 0.3.0 (17)
+
+Interrupt an answer with a new question. Hearing you should acknowledge the words, then Thinking must remain visible while that follow-up waits, even if the older response.done arrives in between. A server rejection should show its sentence and clear the pending state. Repeat the build 16 pause/formatting/source-label checks below.
+
+---
+
 # Input acknowledgment and rendering — build 0.3.0 (16)
 
 1. Speak a question. The first accepted words should show Hearing you, one light haptic in the foreground, and the live transcript beside the microphone. Thinking should follow submission. Do not interpret Thinking as a server execution result.

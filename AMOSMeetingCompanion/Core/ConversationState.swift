@@ -93,7 +93,12 @@ struct ConversationState: Codable {
         case "response.done":
             if let id = p["response_id"]?.string {
                 if let index = messages.firstIndex(where: { $0.id == id }) { messages[index].status = p["status"]?.string ?? "completed" }
-                if activeResponseID == id { activeResponseID = nil; activity = nil; sending = false }
+                if activeResponseID == id {
+                    activeResponseID = nil; activity = nil
+                    // A newer question may be queued while this old reply is
+                    // being interrupted. Its acknowledgement is still pending.
+                    if !messages.contains(where: { $0.role == "user" && $0.status == "sending" }) { sending = false }
+                }
             }
         case "activity.begin": activity = p["label"]?.string
         case "activity.end":

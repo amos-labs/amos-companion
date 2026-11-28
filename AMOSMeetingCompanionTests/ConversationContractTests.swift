@@ -5,6 +5,31 @@ final class ConversationContractTests: XCTestCase {
     private func event(_ type: String, seq: Int? = 1, live: Bool? = nil, payload: [String: JSONValue] = [:], session: String = "session") -> ConversationEvent {
         .init(schemaVersion: 1, eventID: UUID(), sessionID: session, seq: seq, live: live, type: type, payload: payload)
     }
+    func testOldInterruptedReplyCannotClearANewerQuestionsThinkingState() {
+        var state = ConversationState()
+        state.submitted("First question")
+        _ = state.apply(event("response.begin", payload: ["response_id": .string("old")]), sessionID: "session")
+        state.submitted("Follow-up question")
+        _ = state.apply(event("response.done", seq: 2, payload: ["response_id": .string("old"), "status": .string("interrupted")]), sessionID: "session")
+        XCTAssertTrue(state.sending)
+        XCTAssertTrue(state.isBusy, "The new question is still waiting for its response.begin")
+        XCTAssertEqual(state.messages.last?.status, "sending")
+        _ = state.apply(event("response.begin", seq: 3, payload: ["response_id": .string("new")]), sessionID: "session")
+        XCTAssertTrue(state.isBusy)
+        XCTAssertFalse(state.sending)
+        _ = state.apply(event("response.done", seq: 4, payload: ["response_id": .string("new"), "status": .string("completed")]), sessionID: "session")
+        XCTAssertFalse(state.isBusy)
+    }
+    func testRejectedFollowUpDoesNotLeaveThinkingStuckAfterOldReplyEnds() {
+        var state = ConversationState()
+        state.submitted("First question")
+        _ = state.apply(event("response.begin", payload: ["response_id": .string("old")]), sessionID: "session")
+        state.submitted("Follow-up question")
+        _ = state.apply(event("session.rejected", seq: 2, payload: ["sentence": .string("Please reconnect.")]), sessionID: "session")
+        _ = state.apply(event("response.done", seq: 3, payload: ["response_id": .string("old"), "status": .string("interrupted")]), sessionID: "session")
+        XCTAssertFalse(state.isBusy)
+        XCTAssertEqual(state.messages.last?.status, "not confirmed")
+    }
     func testRealLiveAudioEnvelopeDecodesWithoutSequence() throws {
         let bytes = Data(#"{"schema_version":1,"event_id":"7fc1be71-71c9-4e79-8108-8e8e6ac57349","session_id":"session","live":true,"type":"response.audio","payload":{"generation":2,"index":0}}"#.utf8)
         let decoded = try JSONDecoder().decode(ConversationEvent.self, from: bytes)

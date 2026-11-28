@@ -93,6 +93,7 @@ struct LiveConversationView: View {
                         }.padding(20)
                     }.scrollDismissesKeyboard(.interactively)
                         .onChange(of: model.state.lastServerSeq) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                        .onChange(of: model.state.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 HStack(spacing: 12) {
                     Button { parent.prepareConversation(); Task { await model.toggleMicrophone() } } label: {
@@ -113,7 +114,7 @@ struct LiveConversationView: View {
                 }.padding(.horizontal, 20)
                 if !model.partial.isEmpty {
                     Text("You: \(model.partial)").font(.subheadline).foregroundStyle(AmosTheme.mint)
-                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(2).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 24).padding(.bottom, 6)
                         .accessibilityIdentifier("conversationLiveTranscript")
                 }
