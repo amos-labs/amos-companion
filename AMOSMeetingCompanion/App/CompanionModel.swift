@@ -330,9 +330,10 @@ final class CompanionModel {
                 startupDiagnostic("AMOS start: audio prepared")
                 #endif
                 try Task.checkCancellation()
-                let body = PlatformClient.SessionRequest(deviceModel: Self.machineID, osVersion: UIDevice.current.systemVersion,
+                var body = PlatformClient.SessionRequest(deviceModel: Self.machineID, osVersion: UIDevice.current.systemVersion,
                     echoCancel: audio.echoCancelled, speechAsset: "installed", bouncer: "unavailable",
                     appVersion: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? ""))")
+                body.voice = CompanionVoice.selected().rawValue
                 let created: PlatformClient.SessionResponse
                 do { created = try await api.createSession(body, accessToken: auth.token()) }
                 catch let failure as APIError where failure.status == 401 {
@@ -358,6 +359,7 @@ final class CompanionModel {
                 connection.onFatal = { [weak self] error in
                     guard let self, self.sessionEpoch == epoch else { return }; self.transportFailed(error)
                 }
+                connection.voice = { CompanionVoice.selected() }
                 connection.open(startPayload: ["follow_up_seconds": .number(Double(followUpSeconds)),
                     "terms_applied": .bool(audio.termsApplied), "echo_cancel": .bool(audio.echoCancelled),
                     "bouncer": .string("unavailable")])

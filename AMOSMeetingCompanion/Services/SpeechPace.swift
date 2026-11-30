@@ -28,8 +28,9 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
     }
     var playbackRate: Float { Float(rawValue) }
 
-    @MainActor static func utterance(_ text: String) -> AVSpeechUtterance {
+    @MainActor static func utterance(_ text: String, voice: CompanionVoice = .selected()) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: voice.language)
         // Apple's synthesis rate is not a linear duration multiplier.
         switch selected() {
         case .standard: utterance.rate = AVSpeechUtteranceDefaultSpeechRate

@@ -131,6 +131,7 @@ struct WorkItemView: View {
 
 struct AccountView: View {
     @Bindable var model: CompanionModel
+    @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.british.rawValue
     @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.standard.rawValue
     var body: some View {
         NavigationStack {
@@ -153,6 +154,13 @@ struct AccountView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Voice") {
+                    Picker("AMOS voice", selection: $companionVoice) {
+                        ForEach(CompanionVoice.allCases) { voice in
+                            Text(voice.label).tag(voice.rawValue)
+                        }
+                    }
+                    Text("Used for new requests in Meeting and Conversation.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("Speaking speed", selection: $speechPace) {
                         ForEach(SpeechPace.allCases) { pace in
                             Text(pace.label).tag(pace.rawValue)

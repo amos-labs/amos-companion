@@ -64,9 +64,10 @@ struct PlatformClient: Sendable {
         let speechAsset: String
         let bouncer: String
         let appVersion: String
+        var voice: String? = nil
         enum CodingKeys: String, CodingKey {
             case deviceModel = "device_model", osVersion = "os_version", echoCancel = "echo_cancel"
-            case speechAsset = "speech_asset", bouncer, appVersion = "app_version"
+            case speechAsset = "speech_asset", bouncer, appVersion = "app_version", voice
         }
     }
     struct SessionResponse: Codable, Sendable {

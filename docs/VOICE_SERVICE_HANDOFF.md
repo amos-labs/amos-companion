@@ -1,3 +1,24 @@
+# Build21: confirmed Apex voices (prepared, not live)
+
+Account now offers George · British and Bella · American, matching the two
+ApexCoach2 presets confirmed by the user. New requests in Meeting and Conversation
+carry the selected voice; queued requests and every fallback piece of one reply
+retain their original accent. Natural1× preserves native pitch/timing, and local
+Apple fallback uses the matching language when hosted speech is unavailable.
+
+Backend dependency: [platform PR1341](https://github.com/amos-labs/amos-managed-platform/pull/1341)
+stages the pinned offline Kokoro runtime, native1.18 delivery and curated UK/US
+medical-word pronunciation. Deploy that voice cell, then the optional platform
+protocol before distributing build21. The protected workflow requires human
+review of its exact head. No new voice service has been activated yet.
+
+Validation:94 simulator tests pass, including persisted preference, Conversation
+resume/message choice, queued Meeting accent capture, and existing audio/echo/ASR
+regressions. Physical-device sound and deployed-cell acceptance remain pending.
+The current live voice remains Qwen natural-fast-v2. Platform cutoff PR1339 has
+already merged/deployed successfully; the historical notes below describe its
+prior review state.
+
 # Voice release and remaining device acceptance
 
 ## Current native service

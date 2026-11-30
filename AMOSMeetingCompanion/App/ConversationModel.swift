@@ -44,6 +44,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     private var committedThrough = -1
     private var heardAudio: Set<String> = []
     private var voiceResponseID: String?
+    private var requestedVoice = CompanionVoice.selected()
+    private var responseVoices: [String: CompanionVoice] = [:]
     private var ignoredResponses: Set<String> = []
     private var endpoint = VoiceTurnEndpoint()
     private var submittingVoice = false
@@ -89,7 +91,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                let text = self.state.messages.first(where: { $0.id == id })?.text, !text.isEmpty {
                 let clean = ConversationReplyText.plainSpeech(text)
                 guard !clean.isEmpty else { return }
-                self.beginSpeechOutput(id: id, source: "iPhone voice"); self.localVoice.speak(SpeechPace.utterance(clean))
+                self.beginSpeechOutput(id: id, source: "iPhone voice")
+                self.localVoice.speak(SpeechPace.utterance(clean, voice: self.responseVoices[id] ?? self.requestedVoice))
             }
         }
         playback.onInterrupted = { [weak self] _ in self?.audio.endSpeechOutput(); self?.speaking = false }
@@ -158,6 +161,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 })
                 client.cursor = { [weak self] in self?.state.lastServerSeq ?? 0 }
                 client.speak = { [weak self] in self?.speak ?? false }
+                client.voice = { CompanionVoice.selected() }
                 client.onConnection = { [weak self] value in
                     guard let self, self.epoch == currentEpoch else { return }
                     self.connected = value
@@ -212,6 +216,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         state.submitted(text); persist()
         do {
             guard let connection else { throw APIError(status: 0, code: "not_connected") }
+            requestedVoice = CompanionVoice.selected()
             try await connection.send("message.send", ["text": .string(text)])
             #if DEBUG
             startupDiagnostic("AMOS conversation: message frame sent")
@@ -342,6 +347,11 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if event.type != "response.audio" { startupDiagnostic("AMOS conversation event: \(event.type), seq=\(event.seq ?? 0)") }
         #endif
         let p = event.payload
+        if event.type == "response.begin", let id = p["response_id"]?.string {
+            // Retain the request's accent for every fallback part of this reply.
+            if responseVoices.count > 100 { responseVoices.removeAll() }
+            responseVoices[id] = requestedVoice
+        }
         if event.type == "response.text.delta", p["response_id"]?.string == voiceResponseID,
            let text = state.messages.first(where: { $0.id == voiceResponseID })?.text {
             audio.updateSpeechOutput(text: text)
@@ -390,12 +400,13 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         guard !text.isEmpty else { return }
         voiceTask?.cancel(); voiceResponseID = id
         let currentEpoch = epoch
+        let selectedVoice = responseVoices[id] ?? requestedVoice
         voiceTask = Task {
             do {
                 try audio.startPlaybackOnlyIfNeeded(microphoneActive: microphoneActive)
                 guard let session, UUID(uuidString: id) != nil else { return }
                 var part = 0, parts = 1
-                var pending: Task<(Data, HTTPURLResponse), Error>? = Task { try await self.fetchSpeech(session: session, response: id, part: 0, epoch: currentEpoch) }
+                var pending: Task<(Data, HTTPURLResponse), Error>? = Task { try await self.fetchSpeech(session: session, response: id, part: 0, voice: selectedVoice, epoch: currentEpoch) }
                 defer { pending?.cancel() }
                 while part < parts, !Task.isCancelled, currentEpoch == epoch, let download = pending {
                     let (data, response) = try await withTaskCancellationHandler(operation: { try await download.value }, onCancel: { download.cancel() })
@@ -404,7 +415,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     part += 1
                     if part < parts {
                         let next = part
-                        pending = Task { try await self.fetchSpeech(session: session, response: id, part: next, epoch: currentEpoch) }
+                        pending = Task { try await self.fetchSpeech(session: session, response: id, part: next, voice: selectedVoice, epoch: currentEpoch) }
                     } else { pending = nil }
                     guard !data.isEmpty else { throw APIError(status: 0, code: "empty_audio") }
                     let format = response.value(forHTTPHeaderField: "x-amos-audio-format") ?? "wav"
@@ -421,17 +432,17 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 audio.endSpeechOutput(); speaking = false
             } catch {
                 guard !Task.isCancelled, currentEpoch == epoch, speak else { return }
-                let utterance = SpeechPace.utterance(text)
+                let utterance = SpeechPace.utterance(text, voice: selectedVoice)
                 beginSpeechOutput(id: id, source: "iPhone voice"); localVoice.speak(utterance)
             }
         }
     }
-    private func fetchSpeech(session: ConversationSession, response: String, part: Int, epoch expected: UUID) async throws -> (Data, HTTPURLResponse) {
+    private func fetchSpeech(session: ConversationSession, response: String, part: Int, voice: CompanionVoice, epoch expected: UUID) async throws -> (Data, HTTPURLResponse) {
         let bearer = try await token(false)
         guard epoch == expected, !Task.isCancelled else { throw CancellationError() }
         let path = "/api/v1/companion/sessions/\(session.sessionID)/responses/\(response)/speech"
         return try await api.protectedData(path: path, token: bearer,
-            query: [.init(name: "format", value: "wav"), .init(name: "part", value: String(part))], limit: 12 * 1024 * 1024)
+            query: [.init(name: "format", value: "wav"), .init(name: "part", value: String(part)), .init(name: "voice", value: voice.rawValue)], limit: 12 * 1024 * 1024)
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in

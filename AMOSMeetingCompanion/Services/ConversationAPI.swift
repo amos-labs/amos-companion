@@ -18,8 +18,8 @@ struct AttachedFileReply: Decodable {
     enum CodingKeys: String, CodingKey { case fileID = "file_id"; case name, kind, truncated, warnings }
 }
 extension PlatformClient {
-    func conversationSession(token: String) async throws -> ConversationSession {
-        try await post("api/v1/companion/sessions", body: ["mode": "conversation"], token: token)
+    func conversationSession(token: String, voice: CompanionVoice = .selected()) async throws -> ConversationSession {
+        try await post("api/v1/companion/sessions", body: ["mode": "conversation", "voice": voice.rawValue], token: token)
     }
     func conversationSocket(_ session: ConversationSession, token: String) throws -> URLSessionWebSocketTask {
         guard session.mode == "conversation", let url = Self.socketURL(base: baseURL, path: session.websocketPath, sessionID: session.sessionID) else {

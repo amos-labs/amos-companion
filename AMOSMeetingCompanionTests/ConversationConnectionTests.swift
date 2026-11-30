@@ -19,11 +19,16 @@ final class ConversationConnectionTests: XCTestCase {
         let client = ConversationConnection(token: { _ in "disposable-token" }, factory: { _ in opens += 1; return opens == 1 ? first : second })
         var cursor = 0
         client.cursor = { cursor }
+        var voice = CompanionVoice.british
+        client.voice = { voice }
         client.onConnection = { online in if online { if opens == 1 { connected.fulfill() } else { reconnected.fulfill() } } }
         defer { client.close() }
         client.open()
         await fulfillment(of: [connected], timeout: 2)
         try await client.send("message.send", ["text":.string("Only once")])
+        guard case .object(let message) = first.sent.last?["payload"] else { return XCTFail("Missing message") }
+        XCTAssertEqual(message["voice"], .string("bm_george"))
+        voice = .american
         cursor = 17; client.reconnect()
         await fulfillment(of: [reconnected], timeout: 3)
         XCTAssertEqual(first.sent.filter { $0["type"] == .string("message.send") }.count, 1)
@@ -31,5 +36,6 @@ final class ConversationConnectionTests: XCTestCase {
         guard case .object(let payload) = second.sent.first?["payload"] else { return XCTFail("Missing resume payload") }
         XCTAssertEqual(payload["last_server_seq"], .number(17))
         XCTAssertEqual(payload["speak"], .bool(true))
+        XCTAssertEqual(payload["voice"], .string("af_bella"))
     }
 }
