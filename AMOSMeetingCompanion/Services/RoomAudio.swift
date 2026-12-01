@@ -10,7 +10,7 @@ struct TranscriptSpan: Sendable {
 }
 
 enum RoomAudioError: LocalizedError {
-    case microphone, speechPermission, unsupported, asset, input
+    case microphone, speechPermission, unsupported, asset, input, finalization
     var errorDescription: String? {
         switch self {
         case .microphone: return "AMOS needs the microphone. You can allow it in Settings."
@@ -18,6 +18,7 @@ enum RoomAudioError: LocalizedError {
         case .unsupported: return "On-device meeting transcription needs a supported iPhone running iOS 26."
         case .asset: return "The on-device speech model did not download. Try again."
         case .input: return "AMOS could not start the microphone. Try again."
+        case .finalization: return "Speech wasn’t confirmed. Review the transcript before sending."
         }
     }
 }
@@ -28,12 +29,15 @@ private final class AnalyzerInputBridge: @unchecked Sendable {
     let format: AVAudioFormat
     let converter: AVAudioConverter
     let onLevel: @Sendable (Double) -> Void
+    let clock: SpeechInputClock
     private var meterTick = 0
     init?(source: AVAudioFormat, destination: AVAudioFormat,
-          continuation: AsyncStream<AnalyzerInput>.Continuation, onLevel: @escaping @Sendable (Double) -> Void) {
+          continuation: AsyncStream<AnalyzerInput>.Continuation, clock: SpeechInputClock,
+          onLevel: @escaping @Sendable (Double) -> Void) {
         guard let converter = AVAudioConverter(from: source, to: destination) else { return nil }
         self.converter = converter; self.format = destination; self.continuation = continuation
         self.onLevel = onLevel
+        self.clock = clock
     }
     func feed(_ input: AVAudioPCMBuffer) {
         meterTick += 1
@@ -52,7 +56,9 @@ private final class AnalyzerInputBridge: @unchecked Sendable {
             status.pointee = .haveData; return buffer
         }
         if error == nil, status != .error, output.frameLength > 0 {
-            continuation.yield(AnalyzerInput(buffer: output))
+            let start = clock.advance(frames: Int64(output.frameLength))
+            continuation.yield(AnalyzerInput(buffer: output,
+                bufferStartTime: CMTime(value: start, timescale: CMTimeScale(clock.sampleRate))))
         }
     }
 }
@@ -88,6 +94,18 @@ final class RoomAudio {
     private var tasks: [Task<Void, Never>] = []
     private var hasTap = false
     private var epoch = UUID()
+    private var inputClock: SpeechInputClock?
+    private var echoGuard = PlaybackEchoGuard()
+    private var finalizedTranscriptThroughMS = -1
+
+    func beginSpeechOutput(text: String) {
+        guard let inputClock else { return }
+        echoGuard.begin(at: inputClock.milliseconds, text: text)
+    }
+    func updateSpeechOutput(text: String) { echoGuard.update(text: text) }
+    func endSpeechOutput() {
+        if let inputClock { echoGuard.end(at: inputClock.milliseconds) }
+    }
 
     func startPlaybackOnlyIfNeeded(microphoneActive: Bool) throws {
         if !microphoneActive { try startPlaybackOnly() }
@@ -111,7 +129,11 @@ final class RoomAudio {
               let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
             throw RoomAudioError.unsupported
         }
-        let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+        var preset = SpeechTranscriber.Preset.timeIndexedProgressiveTranscription
+        // Keep live captions and capture timestamps, but allow the larger
+        // recognition context instead of Apple's lower-accuracy fast mode.
+        preset.reportingOptions.remove(.fastResults)
+        let transcriber = SpeechTranscriber(locale: locale, preset: preset)
         let detector = SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true)
         let modules: [any SpeechModule] = [transcriber, detector]
         do {
@@ -144,13 +166,31 @@ final class RoomAudio {
         do { try await analyzer.setContext(context); termsApplied = true } catch { }
     }
 
+    /// Publish final recognition without ending continuous capture. A result
+    /// stream can be consumed after finalize returns, so wait for its delivery.
+    func finalizeTranscript(through endMS: Int) async throws {
+        guard capturing, let analyzer, let clock = inputClock else { throw RoomAudioError.input }
+        let currentEpoch = epoch
+        try await analyzer.finalize(through: CMTime(value: Int64(clock.milliseconds), timescale: 1000))
+        for _ in 0..<25 {
+            try Task.checkCancellation()
+            guard epoch == currentEpoch, capturing else { throw CancellationError() }
+            if finalizedTranscriptThroughMS >= endMS { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw RoomAudioError.finalization
+    }
+
     func startCapture() throws {
         guard !capturing, let analyzer, let transcriber, let detector, let analyzerFormat else { throw RoomAudioError.input }
         let currentEpoch = UUID(); epoch = currentEpoch
+        let clock = SpeechInputClock(sampleRate: Int64(analyzerFormat.sampleRate))
+        inputClock = clock; echoGuard = PlaybackEchoGuard()
+        finalizedTranscriptThroughMS = -1
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         self.continuation = continuation
         let native = engine.inputNode.outputFormat(forBus: 0)
-        guard let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation,
+        guard let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation, clock: clock,
             onLevel: { [weak self] level in
                 Task { @MainActor in
                     guard let self, self.epoch == currentEpoch else { return }
@@ -167,6 +207,16 @@ final class RoomAudio {
                     let span = TranscriptSpan(text: String(result.text.characters),
                         startMS: max(0, Int(result.range.start.seconds * 1000)),
                         endMS: max(0, Int(CMTimeRangeGetEnd(result.range).seconds * 1000)), isFinal: result.isFinal)
+                    defer {
+                        let time = result.resultsFinalizationTime.seconds
+                        if time.isFinite, time >= 0 {
+                            self.finalizedTranscriptThroughMS = max(self.finalizedTranscriptThroughMS,
+                                Int(min(time * 1000, Double(clock.milliseconds))))
+                        }
+                    }
+                    let explicit = Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text)
+                    guard self.echoGuard.accepts(start: span.startMS, end: span.endMS, text: span.text,
+                        echoCancelled: self.echoCancelled, explicitlyAddressed: explicit) else { continue }
                     self.onTranscript?(span)
                 }
             } catch { if !Task.isCancelled, self?.epoch == currentEpoch { self?.onFailure?(error) } }
@@ -200,6 +250,8 @@ final class RoomAudio {
         tasks.forEach { $0.cancel() }; tasks = []
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
         analyzer = nil; transcriber = nil; detector = nil
+        inputClock = nil; echoGuard = PlaybackEchoGuard()
+        finalizedTranscriptThroughMS = -1
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

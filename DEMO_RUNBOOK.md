@@ -1,3 +1,93 @@
+# Final speech before automatic requests — build 0.3.0 (20)
+
+Ask “What is the longest word?” through the Conversation microphone and check the final You message, then try a sentence that really includes “lung.” The app must send the recognizer's final result, rather than an earlier provisional spelling, and must not globally replace one word with another. Repeat in Meeting using Hey Amos. Pause capture while words are settling and confirm no old request is sent. A failed finalization retains the Conversation transcript for reviewed, explicit Send. Check immediate Hearing you feedback, interrupted turns and an immediate follow-up. All92 simulator tests pass; actual on-device acoustic accuracy still needs this test.
+
+The native natural-fast-v2 voice is live and uses original playback at Natural1×. A same-text short control took5.28→4.48seconds; a509-character paragraph reached its final phrase. Current platform long-sentence cutoff fix1339 remains a separate draft pending final review/deployment permission.
+
+---
+
+# Misheard speaker echo — build 0.3.0 (19)
+
+While AMOS speaks, stay silent and check that a slightly misrecognized echo does not cut the answer off. Then interrupt with “Hey Amos stop” and ask a different question. After it finishes, ask a follow-up immediately. All88 simulator tests pass, including the captured-time “long/lung” regression, explicit stop, new speech and later quotation; real acoustic/device acceptance is still pending. This guard does not rewrite user transcripts or fix arbitrary pronunciation.
+
+---
+
+# Natural native playback — build0.3.0(18)
+
+Build18 is available in the existing internal TestFlight Team. Native v1 passed live checks; the user rejected its pace, and the v2 native retune is now live after pace and ASR-completeness checks. On upgrading from the old default Brisk setting, Account→Voice should select Natural1× once. An existing Fast preference remains. Choose Brisk, relaunch and verify that the new choice persists. At Natural1×, listen for original voice timing without the phone's speed effect, then repeat at optional Brisk/Fast. Test Meeting and Conversation replies, interruption and one immediate follow-up.
+
+All86 local tests pass, including real offline PCM duration/pitch and preference migration. The server's naturalness, serious tone and brisk pace are not accepted solely by these tests. Compare the private before/after synthetic WAVs from the native rollout, then listen on the actual iPhone. The backend rollout remains separately reviewed and gated; build18 is available in TestFlight.
+
+---
+
+# Follow-up status ordering — build 0.3.0 (17)
+
+Interrupt an answer with a new question. Hearing you should acknowledge the words, then Thinking must remain visible while that follow-up waits, even if the older response.done arrives in between. A server rejection should show its sentence and clear the pending state. Repeat the build 16 pause/formatting/source-label checks below.
+
+---
+
+# Input acknowledgment and rendering — build 0.3.0 (16)
+
+1. Speak a question. The first accepted words should show Hearing you, one light haptic in the foreground, and the live transcript beside the microphone. Thinking should follow submission. Do not interpret Thinking as a server execution result.
+2. Pause briefly after “Could you help me with the…” and continue with “proposal for Friday.” The app should send one complete question, not the fragment. Send can submit the recognized words explicitly. A complete final result normally waits one second of quiet; a hanging connector gets 2.2 seconds; missing-final recognition has a bounded fallback.
+3. In a reply with bullets/bold, verify clean formatting. Interrupt it: show Reply stopped, without the server’s private bracketed history note. The stored events and replay cursor must remain intact.
+4. During speech, note AMOS voice or iPhone voice beneath the status. This distinguishes native service output from a local fallback when reporting unnatural speech. It does not identify the deployed Qwen speaker/model.
+5. Repeat build 15’s no-self-hearing and immediate-follow-up test. The user confirmed that test passed on build 15; build 16 requires a new combined phone check.
+
+Native voice quality remains a separate speech-cell task; no speaker or native synthesis style was changed in this build.
+
+---
+
+# Immediate follow-up acceptance — build 0.3.0 (15)
+
+Build 15 keeps matching-echo rejection during the short ring-out period while accepting a different question that begins immediately after the reply (with 100 ms capture/playback timestamp tolerance). This corrects build 14's broader acoustic-tail guard.
+
+Ask a question, stay silent through the answer, then ask a different follow-up as soon as it finishes. Verify there is no self-created You message, and the follow-up is accepted once. Repeat after Stop and across several turns. This supplements the build 14 acoustic checklist below; all physical-phone acceptance remains separate from simulator rules tests.
+
+---
+
+# Speaker-echo acceptance — build 0.3.0 (14)
+
+The recognizer now receives an explicit input-sample timeline. Playback windows on that same timeline reject delayed loudspeaker transcripts before they can become user messages in either mode. Matching output fragments are filtered even on an echo-cancelled route. Voice activity alone no longer interrupts AMOS; an accepted partial transcript triggers barge-in. Explicit wake/stop remains available on uncancelled input. Capture after the short acoustic tail is accepted even if it quotes a previous reply.
+
+Brisk is now 1.15× rather than 1.25× after the user's report that build 13 sounded less human. Account → Voice retains Standard and Fast. Build 13's persisted 1.25 preference migrates to the gentler Brisk value. PCM time stretching uses more segment overlap; offline tone rendering checks duration and pitch, not perceived human likeness.
+
+1. In Conversation, ask a question, then remain silent through and after the answer. No new You message or self-answer should appear. Repeat for several replies, short and long, and with phone-speaker volume high.
+2. Ask a follow-up once after the answer. It should be accepted without repeating. Confirm Stop and “Hey AMOS, …” during playback. On an echo-cancelled route, try a different spoken interruption. Repeat with AirPods and a speaker route change.
+3. Repeat in Meeting, including the eight-second follow-up window. Assistant audio must not become a room transcript or a new addressed turn.
+4. Compare Standard and Brisk using actual speech. Verify the final word, sentence gaps, microphone-pause recovery, and only one voice source playing. Tone tests cannot establish natural cadence or real acoustic echo rejection.
+
+---
+
+# Speaking pace acceptance — build 0.3.0 (13)
+
+The default is Brisk (1.25×). Account → Voice → Speaking speed also offers Standard (1×) and Fast (1.5×); the preference applies to the next reply in either mode. Streamed PCM uses pitch-independent time stretching, downloaded speech uses rate-enabled playback, and on-device fallback uses a faster synthesis rate (Apple’s synthesis rate is not a linear speed multiplier).
+
+1. In both Conversation and Meeting, hear a complete reply at Brisk. Check the last word, pauses between streamed sentences, Stop, interruption, speaker and AirPods output. Compare Standard and Fast on the next replies.
+2. Relaunch and verify the selected pace persists. Toggle spoken replies and verify the preference still applies.
+3. Repeat the build 12 microphone-pause/typed-message recovery check below.
+
+Offline rendering verifies that actual PCM output duration decreases at Brisk/Fast while the input tone keeps its frequency. This is not a physical-phone acoustic acceptance or a guarantee that slow server synthesis will keep up with faster playback. Test real streaming cadence on the phone.
+
+Backend/artifact review (Nov 28): platform main remains `6d2aee2` (Nov 23); no newer merged companion API change or other open backend companion PR was found. The refreshed iPhone artifact’s last implementation sections remain the November 14 live-audio/files and signed-approval additions, already supported by the app. The November 15 `/spoken` API is an optional clip-input path; this app keeps on-device transcription. Generated PowerPoint downloads use the existing generic file/share path. No speculative protocol changes were made from the older proposal sections.
+
+---
+
+# Voice recovery acceptance — build 0.3.0 (12)
+
+68 simulator tests pass; they verify the app's output lifecycle and transport behavior, not audible output on an iPhone. Backend Meeting improvements must be verified separately after their deployment.
+
+1. In Conversation with spoken replies enabled, ask a short question using the microphone. Pause the microphone, type another question on the same connection, and verify the second reply is audible.
+2. Toggle spoken replies off/on, then ask again. Verify only one voice source plays.
+3. Interrupt a reply and ask a follow-up. Verify the new generation plays instead of being cancelled by a notification about the old one.
+4. Pause the microphone while keeping the socket open, then receive a reply after a signed approval; audio output should restart without capture resuming.
+5. Check quiet mode, media volume, speaker/headphone route and phone-call interruptions. Capture still requires explicit resumption after a system interruption.
+6. In Meeting, ask an ordinary question and a follow-up tied to earlier room context. An unavailable answer service must say so after the backend fix; a repeated question is not a successful answer. Check arithmetic, a clear summary, and an unknown company fact. Do not call answer quality accepted from a canned provider fixture.
+
+The prior build acceptance records follow.
+
+---
+
 # Combined app acceptance — build 0.3.0 (11)
 
 Build 11 combines the previously verified Conversation path with PR #2's read-only Coding reviews. All 63 simulator tests pass; the signed iPhone archive and signature verification pass. These checks do not establish real-account Coding sync or physical-phone behavior.

@@ -131,6 +131,8 @@ struct WorkItemView: View {
 
 struct AccountView: View {
     @Bindable var model: CompanionModel
+    @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.british.rawValue
+    @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.standard.rawValue
     var body: some View {
         NavigationStack {
             List {
@@ -151,6 +153,22 @@ struct AccountView: View {
                     Text("Switching ends the current meeting and clears its cards, drafts, and work status.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("Voice") {
+                    Picker("AMOS voice", selection: $companionVoice) {
+                        ForEach(CompanionVoice.allCases) { voice in
+                            Text(voice.label).tag(voice.rawValue)
+                        }
+                    }
+                    Text("Used for new requests in Meeting and Conversation.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Picker("Speaking speed", selection: $speechPace) {
+                        ForEach(SpeechPace.allCases) { pace in
+                            Text(pace.label).tag(pace.rawValue)
+                        }
+                    }
+                    Text("AMOS uses a natural, brisk speaking pace. Choose extra playback speed if you prefer. Applies to the next reply.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Secure decisions") {
                     Button("Enable or reconnect secure approvals") { model.signInWithBrowser() }.disabled(model.busy)
                     Text("Choose the current company during browser consent. Face ID or your passcode protects the approval key.")
@@ -163,6 +181,9 @@ struct AccountView: View {
                 }
                 Section { Button("Sign out", role: .destructive) { model.signOut() } }
             }.navigationTitle("Account")
+                .onAppear {
+                    speechPace = SpeechPace.selected().rawValue
+                }
         }
     }
 }

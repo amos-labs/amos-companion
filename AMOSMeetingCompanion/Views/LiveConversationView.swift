@@ -35,14 +35,16 @@ struct LiveConversationView: View {
                             ForEach(model.state.messages) { message in
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(message.role == "user" ? "You" : "AMOS").font(.caption.weight(.semibold)).foregroundStyle(AmosTheme.mint)
-                                    Text(message.text.isEmpty ? "…" : message.text).textSelection(.enabled)
+                                    if message.role == "assistant" {
+                                        Text(ConversationReplyText.formatted(message.text.isEmpty ? "…" : message.text,
+                                            interrupted: message.status == "interrupted")).textSelection(.enabled)
+                                    } else { Text(message.text).textSelection(.enabled) }
                                     if ["not confirmed", "failed", "stopped", "interrupted"].contains(message.status) {
-                                        Text(message.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                                        Text(message.status == "interrupted" ? "Reply stopped" : message.status.capitalized).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(message.role == "user" ? AmosTheme.surface : .clear, in: RoundedRectangle(cornerRadius: 18))
                             }
-                            if !model.partial.isEmpty { Text(model.partial).foregroundStyle(AmosTheme.secondary) }
                             if let activity = model.state.activity { Label(activity, systemImage: "sparkle").foregroundStyle(AmosTheme.mint) }
                             if let question = model.state.question {
                                 VStack(alignment: .leading, spacing: 10) {
@@ -91,6 +93,7 @@ struct LiveConversationView: View {
                         }.padding(20)
                     }.scrollDismissesKeyboard(.interactively)
                         .onChange(of: model.state.lastServerSeq) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                        .onChange(of: model.state.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 HStack(spacing: 12) {
                     Button { parent.prepareConversation(); Task { await model.toggleMicrophone() } } label: {
@@ -98,6 +101,9 @@ struct LiveConversationView: View {
                     }.accessibilityLabel(model.microphoneActive ? "Pause microphone" : "Start voice conversation").disabled(model.starting)
                     VStack(alignment: .leading) {
                         Text(model.word).font(.subheadline.weight(.medium))
+                            .foregroundStyle(model.word == "Hearing you" ? AmosTheme.mint : .white)
+                            .accessibilityIdentifier("conversationVoiceStatus")
+                        if model.speaking, let source = model.speechSource { Text(source).font(.caption).foregroundStyle(AmosTheme.secondary) }
                         if model.speaking || model.state.isBusy { Button("Stop") { model.stopReply() }.font(.footnote) }
                         else if model.session != nil && !model.connected { Button("Reconnect") { Task { await model.connect() } }.font(.footnote) }
                     }
@@ -106,17 +112,24 @@ struct LiveConversationView: View {
                     Button { showImporter = true } label: { Image(systemName: "paperclip").frame(width: 44, height: 44) }
                         .accessibilityLabel("Attach a file, up to 10 MB").disabled(model.state.isBusy || model.transferBusy)
                 }.padding(.horizontal, 20)
+                if !model.partial.isEmpty {
+                    Text("You: \(model.partial)").font(.subheadline).foregroundStyle(AmosTheme.mint)
+                        .lineLimit(2).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24).padding(.bottom, 6)
+                        .accessibilityIdentifier("conversationLiveTranscript")
+                }
                 HStack(alignment: .bottom, spacing: 12) {
                     TextField("Message AMOS", text: $parent.messageDraft, axis: .vertical).lineLimit(1...5)
                         .padding(14).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 18))
                         .accessibilityIdentifier("conversationDraft")
                     Button {
+                        if sendingRecognizedSpeech { Task { await model.submitVoiceTurn() }; return }
                         let text = parent.messageDraft
                         parent.prepareConversation()
                         Task { await model.send(text); if model.connected { parent.messageDraft = "" } }
                     } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                        .accessibilityLabel("Send message")
-                        .disabled(model.state.isBusy || model.starting || model.transferBusy || parent.messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parent.messageDraft.count > 8000)
+                        .accessibilityLabel(sendingRecognizedSpeech ? "Send what AMOS heard" : "Send message")
+                        .disabled((model.state.isBusy && !sendingRecognizedSpeech) || model.starting || model.transferBusy || (!sendingRecognizedSpeech && parent.messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || parent.messageDraft.count > 8000)
                 }.padding(.horizontal, 20).padding(.bottom, 12)
                 if parent.messageDraft.count > 8000 { Text("Messages can contain up to 8,000 characters.").font(.caption).foregroundStyle(AmosTheme.orange) }
             }.onAppear {
@@ -140,6 +153,9 @@ struct LiveConversationView: View {
     private func decide(_ approve: Bool) {
         deciding = true
         Task { await model.decide(approve); deciding = false }
+    }
+    private var sendingRecognizedSpeech: Bool {
+        parent.messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.partial.isEmpty
     }
 }
 struct ConversationShareSheet: UIViewControllerRepresentable {

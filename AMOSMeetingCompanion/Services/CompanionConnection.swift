@@ -4,6 +4,7 @@ import OSLog
 /// One authenticated socket, ordered sends, and a protected text-only retry outbox.
 @MainActor
 final class CompanionConnection {
+    var voice: () -> CompanionVoice? = { nil }
     var onEvent: ((ServerEvent) -> Void)?
     var onDisconnect: (() -> Void)?
     var onFatal: ((Error) -> Void)?
@@ -65,6 +66,10 @@ final class CompanionConnection {
         guard !closed else { return }
         guard ledger.pending.count < 16_000 else {
             onFatal?(APIError(status: 0, code: "outbox_full")); return
+        }
+        var payload = payload
+        if ["session.start", "session.resume", "voice.set", "turn.commit"].contains(type), let voice = voice() {
+            payload["voice"] = .string(voice.rawValue)
         }
         _ = ledger.make(type: type, payload: payload, session: created.sessionID,
                         tenant: identity.tenantID, actor: identity.userID)

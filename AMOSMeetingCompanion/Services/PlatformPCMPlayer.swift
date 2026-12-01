@@ -7,10 +7,13 @@ final class PlatformPCMPlayer {
     var onStarted: (() -> Void)?
     var onFinished: ((Bool) -> Void)?
     var onInterrupted: ((String) -> Void)?
+    var onStopped: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     private var voiceGain = PCMVoiceGain()
     private let maximumFrames: Int
     private let player = AVAudioPlayerNode()
+    private let timePitch = AVAudioUnitTimePitch()
+    private let pace: SpeechPace?
     private let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
     private(set) var order = PlaybackOrder()
     private var scheduled = 0
@@ -22,15 +25,24 @@ final class PlatformPCMPlayer {
     private var first = false
     var isSpeaking: Bool { first && !order.stopped }
 
-    init(engine: AVAudioEngine, maximumFrames: Int = 250) {
-        self.maximumFrames = maximumFrames; order = PlaybackOrder(maximumFrames: maximumFrames)
+    init(engine: AVAudioEngine, maximumFrames: Int = 250, pace: SpeechPace? = nil) {
+        self.maximumFrames = maximumFrames; self.pace = pace
+        order = PlaybackOrder(maximumFrames: maximumFrames)
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.attach(timePitch)
+        timePitch.rate = (pace ?? SpeechPace.selected()).playbackRate
+        timePitch.bypass = timePitch.rate == 1
+        timePitch.pitch = 0
+        timePitch.overlap = 16
+        engine.connect(player, to: timePitch, format: format)
+        engine.connect(timePitch, to: engine.mainMixerNode, format: format)
     }
-    @discardableResult func begin(id: String, generation: Int) -> Bool {
+    @discardableResult func begin(id: String, generation: Int, notifyServerOnReplacement: Bool = true) -> Bool {
         guard generation > order.generation else { return false }
-        if !order.stopped { interrupt(reason: "correction") }
+        if !order.stopped { interrupt(reason: "correction", notifyServer: notifyServerOnReplacement) }
         player.stop()
+        timePitch.rate = (pace ?? SpeechPace.selected()).playbackRate
+        timePitch.bypass = timePitch.rate == 1
         _ = order.begin(id: id, generation: generation)
         scheduled = 0; finished = 0; done = false; first = false; heardNonzero = false
         voiceGain = PCMVoiceGain()
@@ -100,10 +112,12 @@ final class PlatformPCMPlayer {
         onFinished?(heardNonzero)
     }
     func interrupt(reason: String, notifyServer: Bool = true) {
+        let wasActive = !order.stopped
         player.stop(); gap?.cancel(); cap?.cancel()
         onLevel?(0)
         if !order.stopped, notifyServer { emit("playback.interrupted", reason: reason) }
         order.stop()
+        if wasActive { onStopped?() }
         if reason == "gap" || reason == "cap" { onInterrupted?(reason) }
     }
     func reset() { interrupt(reason: "stop_phrase"); order = PlaybackOrder(maximumFrames: maximumFrames) }

@@ -1,0 +1,46 @@
+# Build21: confirmed Apex voices (prepared, not live)
+
+Account now offers George · British and Bella · American, matching the two
+ApexCoach2 presets confirmed by the user. New requests in Meeting and Conversation
+carry the selected voice; queued requests and every fallback piece of one reply
+retain their original accent. Natural1× preserves native pitch/timing, and local
+Apple fallback uses the matching language when hosted speech is unavailable.
+
+Backend dependency: [platform PR1341](https://github.com/amos-labs/amos-managed-platform/pull/1341)
+stages the pinned offline Kokoro runtime, native1.18 delivery and curated UK/US
+medical-word pronunciation. Deploy that voice cell, then the optional platform
+protocol before distributing build21. The protected workflow requires human
+review of its exact head. No new voice service has been activated yet.
+
+Validation:94 simulator tests pass, including persisted preference, Conversation
+resume/message choice, queued Meeting accent capture, and existing audio/echo/ASR
+regressions. Physical-device sound and deployed-cell acceptance remain pending.
+The current live voice remains Qwen natural-fast-v2. Platform cutoff PR1339 has
+already merged/deployed successfully; the historical notes below describe its
+prior review state.
+
+# Voice release and remaining device acceptance
+
+## Current native service
+
+[Voice-only release46157224551](https://github.com/amos-labs/amos-managed-platform/actions/runs/46157224551) deployed `natural-fast-v2`, source SHA256 `4f6a9411e8f54dedf578a6dd367c9c0facd0b2ec8ac56d34763510e7bdca2ac6`, using the existing1.7B model pinned to revision `0c0e3051f131929182e2c023b9537f8b1c68adfe`. Configured speaker Ryan is verified. It requests fast fluent professional American English, connected phrasing, crisp pronunciation and minimal pauses. Native pitch/sample timing remain; use Natural1× in Account for listening. The server accepts up to4000 characters with explicit oversize rejection and word/phrase generation near180 characters, instead of silently taking400. `AMOS` is provided to speech as the proper name `Amos`.
+
+The identical short phrase took5.28→4.48seconds (15.2% shorter), with first-audio0.210→0.211seconds on the cell. The509-character paragraph took24.64seconds and reached its final five words. Its baseline took19.92seconds because the old server clipped its input; that is not a pace comparison. ASR recognized the full candidate paragraph except singular “document” versus expected plural “documents”; phonetic correctness is not established by ASR. All four synthetic WAVs passed format/size/SHA checks. Previous1.7B source and original0.6B model/source backups remain; restart/health/audio/pace/completeness failure would have restored the predecessor.
+
+Fresh CI passed38 native tests,2172 library tests (10 skipped),all8 integration shards,format/Clippy/Quality. Terminal human-only REVIEW concerns the unchanged reviewed workflow, voice downtime and listening acceptance; no REWORK. The existing voice-only authorization and continuing user correction request were recorded truthfully; no platform PR was merged or platform deployed. No model download, IAM/bucket/role change, new hardware/provider/dependency or raw credential forwarding occurred.
+
+[Controlled word audit46157839757](https://github.com/amos-labs/amos-managed-platform/actions/runs/46157839757) confirmed profile1b7/v2 and recognized “Please review the long proposal and confirm who has responsibility for the final recommendation.” exactly, in5.12seconds of synthetic audio. It used existing TTS and same-cell ASR, entirely in memory. This is separate from iPhone recognition and does not prove the user's difficult word is correctly pronounced. The user said the written text showed “lung” and described the difficult word as “the longest word”; exact45-letter-word confirmation has been requested.
+
+## iPhone input and cutoff handling
+
+Build19 is available to the existing TestFlight Team. Its88 local/hosted tests cover a one-character recognition drift in an otherwise matching5+word speaker-echo phrase, without changing user text, explicit stop/wake, different questions, fresh follow-up or later quotation. It addresses a possible false-interruption cause; the actual phone cutoff is not reproduced.
+
+Build20 removes `.fastResults` from the progressive preset, retaining volatile live captions and capture timestamps. The shipped progressive preset was verified to contain that flag, and Apple documents it as faster but less accurate because it uses a smaller context window. It then finalizes provisional recognition before automatic request submission in both modes. It calls Apple's non-finishing finalization API, waits for final result delivery, then reads the latest text. Already-final speech avoids extra finalization. Epoch/microphone/cancellation checks prevent stale submission; an unconfirmed Conversation draft remains available for explicit Send. Manual Send still accepts visible words deliberately. It preserves normal “lung” and does not apply a global word replacement. All92 local simulator tests passed, including real corrected-draft submission ordering, error/manual recovery and cancellation; hosted CI/publication status is tracked in app PR3. Actual microphone accuracy still requires physical testing.
+
+See Apple’s [reporting options](https://developer.apple.com/documentation/speech/speechtranscriber/reportingoption) and [preset table](https://developer.apple.com/documentation/speech/speechtranscriber/preset). Apple documents that [finalize(through:)](https://developer.apple.com/documentation/speech/speechanalyzer/finalize%28through%3A%29) publishes finalized results while analysis continues, and the app may still need to consume those result-stream records after the call returns. [SpeechTranscriber.Result](https://developer.apple.com/documentation/speech/speechtranscriber/result) exposes finalization progress. No room audio is uploaded for this input change.
+
+## Remaining platform review and acceptance
+
+Separate draft [PR1339](https://github.com/amos-labs/amos-managed-platform/pull/1339) prevents the platform from sending a long live sentence as one request that its shared mouth clips at400. It streams~180-character word-safe pieces with byte-for-byte text concatenation. Source CI46155235323 passed2174 library tests (10 skipped),including both new regressions,all8 integration shards,format/Clippy/Quality; receipt-only final verification is in progress. It is not merged/deployed; platform rollout remains outside the voice-only approval. Unusually long single uninterrupted tokens are a documented residual limitation.
+
+Meeting answer/private-marker fixes remain separate PR1333, CI/gate passed but not deployed. TTS changes do not change the reasoning model. Listen to native-v2 controls and test real Meeting/Conversation/interruption/immediate follow-up at Natural1×. Test the user's actual phrase and difficult word. Sound naturalness, rare-word pronunciation and actual-device acceptance remain pending.

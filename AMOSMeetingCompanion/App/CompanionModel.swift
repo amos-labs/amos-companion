@@ -38,6 +38,7 @@ final class CompanionModel {
     private let browserSignIn = BrowserSignIn()
     private let audio = RoomAudio()
     private let playback: PlatformPCMPlayer
+    private var spokenReplyText = ""
     private let activity = MeetingLiveActivity()
     private var identity: LoginResponse?
     private var connection: CompanionConnection?
@@ -82,13 +83,19 @@ final class CompanionModel {
         CompanionConnection.removeAbandonedOutboxes()
         audio.onLevel = { [weak self] in self?.inputLevel = $0 }
         playback.onLevel = { [weak self] in self?.outputLevel = $0 }
+        playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] in self?.voiceActivity($0) }
         audio.onFailure = { [weak self] _ in self?.captureFailed() }
         playback.onEvent = { [weak self] type, payload in self?.connection?.record(type, payload) }
-        playback.onStarted = { [weak self] in self?.session.dialogue = .speaking; self?.refreshActivity() }
+        playback.onStarted = { [weak self] in
+            guard let self else { return }
+            self.audio.beginSpeechOutput(text: self.spokenReplyText)
+            self.session.dialogue = .speaking; self.refreshActivity()
+        }
         playback.onFinished = { [weak self] audible in
             guard let self else { return }
+            self.audio.endSpeechOutput()
             self.voiceAvailable = audible
             if !audible {
                 self.error = "AMOS returned no audible reply. Ask the platform team to check the voice service."
@@ -96,6 +103,7 @@ final class CompanionModel {
             self.openFollowUp(acknowledge: false)
         }
         playback.onInterrupted = { [weak self] _ in
+            self?.audio.endSpeechOutput()
             self?.session.dialogue = .following; self?.refreshActivity()
         }
         Task { [weak self] in
@@ -322,9 +330,10 @@ final class CompanionModel {
                 startupDiagnostic("AMOS start: audio prepared")
                 #endif
                 try Task.checkCancellation()
-                let body = PlatformClient.SessionRequest(deviceModel: Self.machineID, osVersion: UIDevice.current.systemVersion,
+                var body = PlatformClient.SessionRequest(deviceModel: Self.machineID, osVersion: UIDevice.current.systemVersion,
                     echoCancel: audio.echoCancelled, speechAsset: "installed", bouncer: "unavailable",
                     appVersion: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? ""))")
+                body.voice = CompanionVoice.selected().rawValue
                 let created: PlatformClient.SessionResponse
                 do { created = try await api.createSession(body, accessToken: auth.token()) }
                 catch let failure as APIError where failure.status == 401 {
@@ -350,6 +359,7 @@ final class CompanionModel {
                 connection.onFatal = { [weak self] error in
                     guard let self, self.sessionEpoch == epoch else { return }; self.transportFailed(error)
                 }
+                connection.voice = { CompanionVoice.selected() }
                 connection.open(startPayload: ["follow_up_seconds": .number(Double(followUpSeconds)),
                     "terms_applied": .bool(audio.termsApplied), "echo_cancel": .bool(audio.echoCancelled),
                     "bouncer": .string("unavailable")])
@@ -471,21 +481,30 @@ final class CompanionModel {
     private func voiceActivity(_ speaking: Bool) {
         if speaking {
             commitTask?.cancel()
-            if playback.isSpeaking, audio.echoCancelled {
-                playback.interrupt(reason: "barge_in")
-                session.dialogue = .interrupted
-                deadline = Date().addingTimeInterval(Double(followUpSeconds))
-            }
+            // Accepted partial transcripts perform barge-in after echo filtering.
         } else if !turnParts.isEmpty { scheduleCommit(delayMS: 400) }
     }
     private func scheduleCommit(delayMS: Int = 700) {
         commitTask?.cancel()
         commitTask = Task {
             try? await Task.sleep(for: .milliseconds(delayMS))
-            guard !Task.isCancelled else { return }; commitTurn()
+            guard !Task.isCancelled else { return }; await commitTurn()
         }
     }
-    private func commitTurn() {
+    private func commitTurn() async {
+        let epoch = sessionEpoch
+        if !Self.isStop(turnText), !Addressing.isOnlyWakePhrase(turnText),
+           turnParts.values.contains(where: { !$0.isFinal }),
+           let through = turnParts.values.map(\.endMS).max() {
+            do { try await audio.finalizeTranscript(through: through) }
+            catch {
+                if !Task.isCancelled, epoch == sessionEpoch, microphoneActive {
+                    self.error = "AMOS couldn’t finish hearing this request. Check the words in Conversation before sending."
+                }
+                return
+            }
+        }
+        guard !Task.isCancelled, epoch == sessionEpoch else { return }
         let text = turnText
         guard !text.isEmpty, microphoneActive else { return }
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
@@ -540,6 +559,7 @@ final class CompanionModel {
             guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,
                   let generation = p["generation"]?.integer else { return }
             commitTask?.cancel(); turnParts = [:]; followUp?.cancel(); deadline = .distantPast
+            spokenReplyText = p["text"]?.string ?? ""
             if playback.begin(id: id, generation: generation) { session.dialogue = .preparingReply }
         case "response.audio":
             guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,
@@ -643,7 +663,7 @@ final class CompanionModel {
         }
     }
     private func speakWarning(_ text: String) {
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = SpeechPace.utterance(text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         warningVoice.speak(utterance)
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import Observation
+import UIKit
 
 @MainActor @Observable
 final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
@@ -10,6 +11,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var starting = false
     var microphoneActive = false
     var speaking = false
+    var speechSource: String?
     var speak = true
     var level: Double = 0
     var partial = ""
@@ -22,7 +24,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var nativeApprovalsAvailable = false
     let api: PlatformClient
     private let token: @Sendable (Bool) async throws -> String
-    private let audio = RoomAudio()
+    private let audio: RoomAudio
+    private let finalizeRecognition: @MainActor (Int) async throws -> Void
+    private let delivery: ConversationAudioDelivery
     private let playback: PlatformPCMPlayer
     private let localVoice = AVSpeechSynthesizer()
     private var fallbackPlayer: AVAudioPlayer?
@@ -40,38 +44,58 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     private var committedThrough = -1
     private var heardAudio: Set<String> = []
     private var voiceResponseID: String?
+    private var requestedVoice = CompanionVoice.selected()
+    private var responseVoices: [String: CompanionVoice] = [:]
     private var ignoredResponses: Set<String> = []
+    private var endpoint = VoiceTurnEndpoint()
+    private var submittingVoice = false
     var word: String {
         if starting { return "Preparing" }
         if session != nil && !connected { return "Reconnecting" }
         if speaking { return "Speaking" }
-        if state.isBusy { return "Thinking" }
+        if microphoneActive, !partial.isEmpty { return "Hearing you" }
+        if submittingVoice || state.isBusy { return "Thinking" }
         return microphoneActive ? "Listening" : "Ready"
     }
-    init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init()) {
+    init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init(),
+         finalizeRecognition: (@MainActor (Int) async throws -> Void)? = nil) {
+        let audio = RoomAudio()
+        self.audio = audio
+        self.finalizeRecognition = finalizeRecognition ?? { through in try await audio.finalizeTranscript(through: through) }
         self.api = api; self.token = token; self.store = store
         playback = PlatformPCMPlayer(engine: audio.engine, maximumFrames: 1200)
+        delivery = ConversationAudioDelivery(audio: audio, playback: playback)
         super.init()
         localVoice.delegate = self
         audio.onLevel = { [weak self] in if self?.speaking == false { self?.level = $0 } }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] active in
             guard let self else { return }
-            if active { self.commitTask?.cancel(); if self.speaking && self.audio.echoCancelled { self.stopReply() } }
-            else { self.scheduleCommit(milliseconds: 400) }
+            self.endpoint.speech(active, at: ProcessInfo.processInfo.systemUptime)
+            // A detector cannot distinguish the loudspeaker from the person.
+            // Barge-in follows an accepted transcript, after echo filtering.
+            if active { self.commitTask?.cancel() }
+            else { self.scheduleCommit() }
         }
         audio.onFailure = { [weak self] _ in self?.pauseMicrophone(); self?.error = "Speech recognition stopped. Tap the microphone to try again." }
         playback.onLevel = { [weak self] in self?.level = $0 }
-        playback.onStarted = { [weak self] in self?.speaking = true }
+        playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
+        playback.onStarted = { [weak self] in
+            guard let self else { return }
+            self.beginSpeechOutput(id: self.playback.order.responseID)
+        }
         playback.onFinished = { [weak self] audible in
             guard let self else { return }
-            self.speaking = false; self.level = 0
+            self.audio.endSpeechOutput(); self.speaking = false; self.level = 0
             if !audible, self.speak, let id = self.voiceResponseID, !self.ignoredResponses.contains(id),
                let text = self.state.messages.first(where: { $0.id == id })?.text, !text.isEmpty {
-                self.speaking = true; self.localVoice.speak(AVSpeechUtterance(string: text))
+                let clean = ConversationReplyText.plainSpeech(text)
+                guard !clean.isEmpty else { return }
+                self.beginSpeechOutput(id: id, source: "iPhone voice")
+                self.localVoice.speak(SpeechPace.utterance(clean, voice: self.responseVoices[id] ?? self.requestedVoice))
             }
         }
-        playback.onInterrupted = { [weak self] _ in self?.speaking = false }
+        playback.onInterrupted = { [weak self] _ in self?.audio.endSpeechOutput(); self?.speaking = false }
         playback.onEvent = { [weak self] kind, payload in
             guard let self else { return }
             let target = self.connection
@@ -137,6 +161,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 })
                 client.cursor = { [weak self] in self?.state.lastServerSeq ?? 0 }
                 client.speak = { [weak self] in self?.speak ?? false }
+                client.voice = { CompanionVoice.selected() }
                 client.onConnection = { [weak self] value in
                     guard let self, self.epoch == currentEpoch else { return }
                     self.connected = value
@@ -191,6 +216,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         state.submitted(text); persist()
         do {
             guard let connection else { throw APIError(status: 0, code: "not_connected") }
+            requestedVoice = CompanionVoice.selected()
             try await connection.send("message.send", ["text": .string(text)])
             #if DEBUG
             startupDiagnostic("AMOS conversation: message frame sent")
@@ -210,6 +236,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         try await audio.prepare()
         guard epoch == currentEpoch, connected else { return }
         try audio.startCapture(); microphoneActive = true; voiceWanted = true; committedThrough = -1; turnParts = [:]
+        endpoint = VoiceTurnEndpoint()
         #if DEBUG
         startupDiagnostic("AMOS conversation microphone: active")
         #endif
@@ -217,6 +244,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     func handleInterruption() { stopReply(); pauseMicrophone() }
     func pauseMicrophone() {
         voiceWanted = false; microphoneActive = false; commitTask?.cancel(); audio.stop(); level = 0; partial = ""; turnParts = [:]
+        endpoint = VoiceTurnEndpoint(); submittingVoice = false
     }
     func setVoice(_ enabled: Bool) {
         speak = enabled
@@ -239,37 +267,75 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     private func stopLocalAudio() {
         voiceTask?.cancel(); voiceTask = nil; fallbackPlayer?.stop(); localVoice.stopSpeaking(at: .immediate)
-        playback.interrupt(reason: "stop_phrase", notifyServer: false); speaking = false; level = 0
+        playback.interrupt(reason: "stop_phrase", notifyServer: false); audio.endSpeechOutput(); speaking = false; level = 0
     }
-    private func transcribed(_ span: TranscriptSpan) {
+    private func beginSpeechOutput(id: String, source: String = "AMOS voice") {
+        // Accepted user speech may already be waiting for its debounce. Keep
+        // that turn; the input gate rejects speaker echo before turn assembly.
+        audio.beginSpeechOutput(text: state.messages.first(where: { $0.id == id })?.text ?? "")
+        speechSource = source; speaking = true
+    }
+    func transcribed(_ span: TranscriptSpan) {
         guard microphoneActive, span.endMS > committedThrough, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if speaking {
             guard audio.echoCancelled || Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text) else { return }
             stopReply()
         }
         if CompanionModel.isStop(span.text) { stopReply(); return }
+        let firstWords = turnParts.isEmpty
         for (key, old) in turnParts where old.startMS < span.endMS && old.endMS > span.startMS { turnParts.removeValue(forKey: key) }
         turnParts[span.startMS] = span
         partial = turnParts.sorted(by: { $0.key < $1.key }).map(\.value.text).joined(separator: " ")
-        scheduleCommit(milliseconds: 700)
+        endpoint.transcript(final: span.isFinal, at: ProcessInfo.processInfo.systemUptime)
+        if firstWords, UIApplication.shared.applicationState == .active {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
+        }
+        scheduleCommit()
     }
-    private func scheduleCommit(milliseconds: Int) {
+    private func scheduleCommit() {
         guard !turnParts.isEmpty else { return }
         commitTask?.cancel()
+        guard let delay = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
         commitTask = Task {
-            try? await Task.sleep(for: .milliseconds(milliseconds))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, microphoneActive else { return }
-            let text = partial
-            committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
-            turnParts = [:]; partial = ""
-            if Addressing.isOnlyWakePhrase(text) { return }
-            let decision = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            if state.approval != nil, nativeApprovalsAvailable {
-                if ["yes", "approve", "yes approve"].contains(decision) { await decide(true); return }
-                if ["no", "deny", "decline", "not yet"].contains(decision) { await decide(false); return }
-            }
-            await send(text, interrupting: true)
+            guard let remaining = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
+            if remaining > 0.02 { scheduleCommit(); return }
+            await submitVoiceTurn(finalize: true)
         }
+    }
+    func submitVoiceTurn(finalize: Bool = false) async {
+        guard microphoneActive, !partial.isEmpty, !transferBusy, !submittingVoice else { return }
+        let currentEpoch = epoch
+        submittingVoice = true
+        defer {
+            if epoch == currentEpoch {
+                submittingVoice = false
+                if Task.isCancelled, microphoneActive, !turnParts.isEmpty { scheduleCommit() }
+            }
+        }
+        if finalize, turnParts.values.contains(where: { !$0.isFinal }),
+           let through = turnParts.values.map(\.endMS).max() {
+            do { try await finalizeRecognition(through) }
+            catch {
+                if !Task.isCancelled, epoch == currentEpoch, microphoneActive {
+                    self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
+                }
+                return
+            }
+        }
+        guard !Task.isCancelled, epoch == currentEpoch, microphoneActive, !partial.isEmpty else { return }
+        // Read after finalization: a volatile “lung” may have become “long”.
+        let text = partial
+        committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
+        turnParts = [:]; partial = ""; endpoint = VoiceTurnEndpoint()
+        if Addressing.isOnlyWakePhrase(text) { return }
+        let decision = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if state.approval != nil, nativeApprovalsAvailable {
+            if ["yes", "approve", "yes approve"].contains(decision) { await decide(true); return }
+            if ["no", "deny", "decline", "not yet"].contains(decision) { await decide(false); return }
+        }
+        await send(text, interrupting: true)
     }
     private func receive(_ event: ConversationEvent) {
         guard let session else { return }
@@ -281,6 +347,15 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if event.type != "response.audio" { startupDiagnostic("AMOS conversation event: \(event.type), seq=\(event.seq ?? 0)") }
         #endif
         let p = event.payload
+        if event.type == "response.begin", let id = p["response_id"]?.string {
+            // Retain the request's accent for every fallback part of this reply.
+            if responseVoices.count > 100 { responseVoices.removeAll() }
+            responseVoices[id] = requestedVoice
+        }
+        if event.type == "response.text.delta", p["response_id"]?.string == voiceResponseID,
+           let text = state.messages.first(where: { $0.id == voiceResponseID })?.text {
+            audio.updateSpeechOutput(text: text)
+        }
         if event.live == true {
             if event.type == "response.interrupted", let generation = p["generation"]?.integer, generation >= state.highestGeneration {
                 state.highestGeneration = generation; stopLocalAudio()
@@ -289,15 +364,17 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                let generation = p["generation"]?.integer, generation >= state.highestGeneration,
                let index = p["index"]?.integer, p["sample_rate"]?.integer == 24_000, p["encoding"]?.string == "pcm_s16le",
                let encoded = p["pcm"]?.string, let data = Data(base64Encoded: encoded), data.count == 4800 {
-                if !heardAudio.contains(id) {
-                    voiceTask?.cancel(); fallbackPlayer?.stop(); localVoice.stopSpeaking(at: .immediate)
-                }
-                if generation > state.highestGeneration || playback.order.responseID != id {
+                do {
+                    guard try delivery.deliver(id: id, generation: generation, index: index,
+                                               bytes: data, capturing: microphoneActive) else { return }
+                    if !heardAudio.contains(id) {
+                        voiceTask?.cancel(); fallbackPlayer?.stop(); localVoice.stopSpeaking(at: .immediate)
+                    }
                     state.highestGeneration = generation
-                    _ = playback.begin(id: id, generation: generation)
+                    voiceResponseID = id; heardAudio.insert(id)
+                } catch {
+                    self.error = "AMOS could not start spoken replies. Check the audio output and try again."
                 }
-                voiceResponseID = id
-                heardAudio.insert(id); playback.append(id: id, generation: generation, index: index, data: data)
             }
             if event.type == "response.audio.done", let id = p["response_id"]?.string, let generation = p["generation"]?.integer {
                 playback.complete(id: id, generation: generation)
@@ -319,14 +396,17 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         catch { state.notice = "AMOS could not save the conversation on this iPhone. Keep the app open until your reply finishes." }
     }
     private func playFallback(id: String, text: String) {
+        let text = ConversationReplyText.plainSpeech(text)
+        guard !text.isEmpty else { return }
         voiceTask?.cancel(); voiceResponseID = id
         let currentEpoch = epoch
+        let selectedVoice = responseVoices[id] ?? requestedVoice
         voiceTask = Task {
             do {
                 try audio.startPlaybackOnlyIfNeeded(microphoneActive: microphoneActive)
                 guard let session, UUID(uuidString: id) != nil else { return }
                 var part = 0, parts = 1
-                var pending: Task<(Data, HTTPURLResponse), Error>? = Task { try await self.fetchSpeech(session: session, response: id, part: 0, epoch: currentEpoch) }
+                var pending: Task<(Data, HTTPURLResponse), Error>? = Task { try await self.fetchSpeech(session: session, response: id, part: 0, voice: selectedVoice, epoch: currentEpoch) }
                 defer { pending?.cancel() }
                 while part < parts, !Task.isCancelled, currentEpoch == epoch, let download = pending {
                     let (data, response) = try await withTaskCancellationHandler(operation: { try await download.value }, onCancel: { download.cancel() })
@@ -335,36 +415,39 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     part += 1
                     if part < parts {
                         let next = part
-                        pending = Task { try await self.fetchSpeech(session: session, response: id, part: next, epoch: currentEpoch) }
+                        pending = Task { try await self.fetchSpeech(session: session, response: id, part: next, voice: selectedVoice, epoch: currentEpoch) }
                     } else { pending = nil }
-                    if data.isEmpty { continue }
+                    guard !data.isEmpty else { throw APIError(status: 0, code: "empty_audio") }
                     let format = response.value(forHTTPHeaderField: "x-amos-audio-format") ?? "wav"
                     guard ["wav", "mp3"].contains(format) else { throw APIError(status: 0, code: "unsupported_audio") }
-                    let player = try AVAudioPlayer(data: data); fallbackPlayer = player; speaking = true
+                    let player = try AVAudioPlayer(data: data)
+                    let pace = SpeechPace.selected()
+                    player.enableRate = pace != .standard
+                    player.rate = pace.playbackRate
+                    fallbackPlayer = player; beginSpeechOutput(id: id)
                     guard player.play() else { throw APIError(status: 0, code: "audio_playback") }
                     while player.isPlaying, !Task.isCancelled { try await Task.sleep(for: .milliseconds(80)) }
                 }
                 guard !Task.isCancelled, currentEpoch == epoch else { return }
-                speaking = false
+                audio.endSpeechOutput(); speaking = false
             } catch {
                 guard !Task.isCancelled, currentEpoch == epoch, speak else { return }
-                let utterance = AVSpeechUtterance(string: text)
-                utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-                speaking = true; localVoice.speak(utterance)
+                let utterance = SpeechPace.utterance(text, voice: selectedVoice)
+                beginSpeechOutput(id: id, source: "iPhone voice"); localVoice.speak(utterance)
             }
         }
     }
-    private func fetchSpeech(session: ConversationSession, response: String, part: Int, epoch expected: UUID) async throws -> (Data, HTTPURLResponse) {
+    private func fetchSpeech(session: ConversationSession, response: String, part: Int, voice: CompanionVoice, epoch expected: UUID) async throws -> (Data, HTTPURLResponse) {
         let bearer = try await token(false)
         guard epoch == expected, !Task.isCancelled else { throw CancellationError() }
         let path = "/api/v1/companion/sessions/\(session.sessionID)/responses/\(response)/speech"
         return try await api.protectedData(path: path, token: bearer,
-            query: [.init(name: "format", value: "wav"), .init(name: "part", value: String(part))], limit: 12 * 1024 * 1024)
+            query: [.init(name: "format", value: "wav"), .init(name: "part", value: String(part)), .init(name: "voice", value: voice.rawValue)], limit: 12 * 1024 * 1024)
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
             guard let self, !self.playback.isSpeaking, self.fallbackPlayer?.isPlaying != true else { return }
-            self.speaking = false
+            self.audio.endSpeechOutput(); self.speaking = false
         }
     }
     private var shareDirectory: URL { URL.temporaryDirectory.appending(path: "AMOSConversationShares") }

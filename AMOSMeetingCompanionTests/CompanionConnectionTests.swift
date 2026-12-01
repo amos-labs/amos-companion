@@ -25,6 +25,24 @@ private final class ScriptedSocket: CompanionSocket {
 }
 
 final class CompanionConnectionTests: XCTestCase {
+    @MainActor func testQueuedMeetingRequestsKeepTheirOriginalVoice() async throws {
+        let id = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let created = PlatformClient.SessionResponse(sessionID: id, expiresIn: 3600, followUpSeconds: 8,
+            terms: [], websocketPath: "/api/v1/companion/sessions/\(id)/events")
+        let connection = try CompanionConnection(api: PlatformClient(baseURL: URL(string: "https://app.amoslabs.com")!),
+            identity: identity(), created: created, tokenProvider: { _ in "test-token" }, outboxDirectory: directory)
+        var voice = CompanionVoice.british
+        connection.voice = { voice }
+        connection.record("turn.commit", ["text": .string("First question")])
+        voice = .american
+        connection.record("turn.commit", ["text": .string("Second question")])
+        let data = try Data(contentsOf: directory.appending(path: "\(id).json"))
+        let ledger = try JSONDecoder().decode(EventLedger.self, from: data)
+        XCTAssertEqual(ledger.pending.map { $0.payload["voice"] }, [.string("bm_george"), .string("af_bella")])
+        await connection.close(reason: "user")
+    }
     private func identity() throws -> LoginResponse {
         let value: [String: Any] = ["user_id": "test-user", "tenant_id": "test-company", "tenant_slug": "test",
             "role": "member", "tenants": [], "access_token": "test", "refresh_token": "test", "expires_in": 3600]

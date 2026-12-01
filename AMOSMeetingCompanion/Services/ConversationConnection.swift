@@ -8,6 +8,7 @@ final class ConversationConnection {
     var onFailure: ((String) -> Void)?
     var cursor: () -> Int = { 0 }
     var speak: () -> Bool = { true }
+    var voice: () -> CompanionVoice? = { nil }
     private let factory: (String) throws -> any CompanionSocket
     private let token: @Sendable (Bool) async throws -> String
     private var socket: (any CompanionSocket)?
@@ -21,6 +22,10 @@ final class ConversationConnection {
     func open() { runner = Task { [weak self] in await self?.run() } }
     func send(_ type: String, _ payload: [String: JSONValue] = [:]) async throws {
         guard connected, let socket else { throw APIError(status: 0, code: "not_connected") }
+        var payload = payload
+        if ["session.start", "session.resume", "voice.set", "message.send", "turn.commit"].contains(type), let voice = voice() {
+            payload["voice"] = .string(voice.rawValue)
+        }
         let envelope: [String: JSONValue] = ["schema_version": .number(1), "type": .string(type), "payload": .object(payload)]
         let text = String(decoding: try JSONEncoder().encode(envelope), as: UTF8.self)
         try await socket.send(text)

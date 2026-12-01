@@ -207,11 +207,11 @@ extension PlatformRequestTests {
             "websocket_path":"/api/v1/companion/sessions/\(id)/events","voice":true,
             "speech_path":"/api/v1/companion/sessions/\(id)/responses/{response_id}/speech"]
         StubRegistry.shared.set(host: host, status: 201, data: try JSONSerialization.data(withJSONObject: json))
-        let response = try await client(host).conversationSession(token: "disposable")
+        let response = try await client(host).conversationSession(token: "disposable", voice: .american)
         XCTAssertEqual(response.mode, "conversation")
         let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
         let body = try XCTUnwrap(request.httpBody)
-        XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: body), ["mode":"conversation"])
+        XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: body), ["mode":"conversation", "voice":"af_bella"])
     }
     func testOAuthRefreshUsesOAuthEndpointAndPreservesCompanyPinAndKeyID() async throws {
         let host = "oauth-refresh.test.invalid"

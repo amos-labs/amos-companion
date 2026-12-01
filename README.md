@@ -2,9 +2,27 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (11), combined Conversation and Coding review build. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (20), finalized speech requests and spoken-reply continuity. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build20 disables the recognizer’s lower-accuracy fast-results mode while retaining live captions, then finalizes provisional on-device recognition before automatic Conversation/Meeting request submission while keeping capture running. It waits for final-result delivery and reads the latest text afterward; a failed finalization retains the Conversation draft for explicit Send. Already-final speech and immediate stop/wake behavior remain. Pausing or changing scope cancels the old submission. All92 local simulator tests pass, including a provisional “lungest”→final “longest” correction and a legitimate “lung” that stays unchanged. This fixes premature submission, not every possible recognition or pronunciation error; physical acceptance remains required.
+
+Build19 tolerates one single-character recognition difference inside an otherwise matching speaker-echo phrase of at least five words. This can prevent a leaked “long” being heard as “lung” from falsely interrupting AMOS. Short speech, explicit wake/stop, different questions and speech after the echo window remain available. All88 local simulator tests passed. The exact reported phone cutoff and written-text-versus-pronunciation error are not yet reproduced; physical acceptance remains required.
+
+Build18 retains original native playback timing for the professional/brisk server voice in backend PR1337. Natural1× is the default; older automatic Brisk/invalid values migrate once, explicit Fast is retained, and a new Brisk choice is respected afterward. At1× the PCM time-pitch unit and downloaded-audio speed effect are bypassed. All86 local app tests pass. Build18 is available to the existing TestFlight Team. Native v1 passed live health/audio checks, but the user rejected its pace; native-fast-v2 is now deployed and passed live pace/completeness checks; perceived sound still requires listening.
+
+Build 17 preserves a newer follow-up’s Thinking state when the interrupted older reply finishes. A genuine rejection still clears busy state and shows its notice. It retains build 16’s hearing acknowledgment, complete-turn timing, rendering and voice-source labels.
+
+Build 16 adds immediate Hearing you feedback, one foreground haptic per accepted voice turn, a pinned live transcript, and a Send action for the recognized speech. Turn submission waits through speech and short hesitations instead of committing on a 400 ms detector gap. Assistant replies render inline Markdown/bullets and hide known private interruption markers; stored event data stays unchanged. The speaking status identifies AMOS voice versus iPhone fallback. All 82 local tests pass. Native voice naturalness is still unresolved; see docs/VOICE_SERVICE_HANDOFF.md.
+
+Build 15 narrows acoustic-tail filtering: a fresh question immediately after output is accepted, including a 100 ms capture/playback boundary tolerance, while matching speaker echo remains rejected. It retains build 14’s 1.15× Brisk default and all prior voice fixes.
+
+Build 14 rejects delayed speaker echo using capture timestamps shared with the recognizer. It filters output fragments before turn assembly in both modes and uses accepted transcripts for barge-in. Brisk is eased to 1.15× for a more natural pace; actual perceived voice quality and acoustic echo rejection still need a phone check. All 76 simulator tests pass, including delayed echo, allowed follow-ups and interruptions, and offline PCM duration/pitch. See the build 14 acceptance checklist.
+
+Build 13 adds a shared speaking pace preference under Account → Voice, defaulting to Brisk (1.25×). Standard and Fast (1.5×) are available. All 70 simulator tests pass, including offline rendering of the actual PCM player graph at all three rates to verify shorter output with preserved pitch. Phone streaming cadence and acoustics remain acceptance checks.
+
+Build 12 fixes a silent Conversation path after microphone pause: each live audio frame prepares output again before it can be marked delivered. Replacing an older Conversation generation no longer echoes an interruption that can cancel the new server reply; Meeting's existing notifications remain unchanged. An empty stored speech response now triggers the existing system-voice fallback. All 68 simulator tests pass. Acoustic behavior still needs a physical-phone check. Meeting answer-quality changes are a separate backend revision and are not included in this iPhone binary.
 
 Build 11 combines the Conversation integration with the Coding review feature merged in PR #2. A single tab bar contains Conversation, Work, Coding, and Account. Coding requests use the shared refresh flow and origin guard; account/company changes invalidate in-flight requests and recreate the review screen so previous lists and details cannot remain visible. The signed archive builds and passes deep/strict signature verification. All 63 tests passed on an iOS 26.5 simulator with Xcode 26.6; real-account Coding sync and combined phone acceptance remain separate checks.
 
@@ -39,7 +57,7 @@ In Meeting, a silent platform reply reports a voice-service problem. Conversatio
 
 The shared scheme builds the app, its Live Activity extension, and unit tests. Simulator builds use ad-hoc signing with simulator-only entitlements so Keychain works; do not disable code signing when testing sign-in. Xcode’s default DerivedData directory is suitable. If Documents file-provider metadata causes a resource-fork signing error, use a DerivedData path under /private/tmp rather than the Documents workspace. No package installation is needed. Backend URL is `AMOS_PLATFORM_URL` in the app target's build settings, expanded through `Configuration/Info.plist`; only HTTPS is accepted. The bundle identifier is `com.amoslabs.meetingcompanion`, and the extension is `.activity`.
 
-The current signed Release archive is `AMOSMeetingCompanion-0.3.0-11.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
+The current signed Release archive is `AMOSMeetingCompanion-0.3.0-12.xcarchive`, beside this project. Both targets use the explicitly approved Nuvola Networks LLC team (65M4R87855). Build 5 was also provisioned and installed on the connected iPhone. Older archives remain historical artifacts.
 
 Build 0.3.0 (11) was uploaded to App Store Connect under Nuvola Networks LLC on November 21, 2026. Apple accepted it, completed processing, and App Store Connect confirms access for the existing Team internal group (two testers). `Configuration/ExportOptions.plist` remains an export-only configuration; the upload used separate temporary options.
 
@@ -136,3 +154,5 @@ Runner/Xcode availability follows the
 [official runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md);
 the command uses Apple's documented
 [xcodebuild test destination interface](https://developer.apple.com/library/archive/technotes/tn2339/_index.html).
+
+Build 13 adds a shared Speaking speed preference under Account → Voice. Brisk (1.25×) is the default; Standard and Fast (1.5×) are available for both modes. Pitch-independent PCM rendering is regression-tested. Physical-device pacing and stream continuity still need acceptance.
