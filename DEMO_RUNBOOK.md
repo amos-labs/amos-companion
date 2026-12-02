@@ -1,3 +1,15 @@
+# Multi-user voice and source labels — build 0.3.0 (22)
+
+1. Use two signed-in iPhones in companies where Conversation is enabled. Select Natural · 1× and George on one, Bella on the other. Ask for a long reply on the first and a short reply on the second while the first is speaking. Both should receive complete audible replies without repeating the question. A bounded wait under load is allowed.
+2. Compare George's sentence/clause flow with the accepted candidate preview; confirm original brisk pace, final words and the long medical-word pronunciation.
+3. Stay silent while each reply speaks. There must be no self-created user message. Ask one immediate follow-up, then interrupt a queued reply with a different question; cancelled speech must not play later. Repeat in Meeting with Hey Amos.
+4. In Conversation, verify the source caption identifies AMOS voice · George/Bella. If the server audio is unavailable and the iPhone speaks, it must explicitly identify iPhone voice · fallback.
+5. Pause capture and send typed text on the same session; verify audible recovery. Switch company and confirm older audio/drafts do not return.
+
+100 local simulator tests pass; these do not establish audible phone quality or real acoustic echo rejection. Platform PR1344 and its reviewed sidecar upgrade must be live before declaring multi-user production acceptance. Distribution remains TestFlight-only.
+
+---
+
 # Final speech before automatic requests — build 0.3.0 (20)
 
 Ask “What is the longest word?” through the Conversation microphone and check the final You message, then try a sentence that really includes “lung.” The app must send the recognizer's final result, rather than an earlier provisional spelling, and must not globally replace one word with another. Repeat in Meeting using Hey Amos. Pause capture while words are settling and confirm no old request is sent. A failed finalization retains the Conversation transcript for reviewed, explicit Send. Check immediate Hearing you feedback, interrupted turns and an immediate follow-up. All92 simulator tests pass; actual on-device acoustic accuracy still needs this test.

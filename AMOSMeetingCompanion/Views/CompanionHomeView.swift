@@ -166,7 +166,7 @@ struct AccountView: View {
                             Text(pace.label).tag(pace.rawValue)
                         }
                     }
-                    Text("AMOS uses a natural, brisk speaking pace. Choose extra playback speed if you prefer. Applies to the next reply.")
+                    Text("George and Bella have their own brisk pace. Natural · 1× plays it as generated; Brisk and Fast add more speed. Applies to the next reply.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Secure decisions") {

@@ -28,12 +28,12 @@ extension PlatformClient {
         var request = URLRequest(url: url); request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return transport.webSocketTask(with: request)
     }
-    func protectedData(path: String, token: String, query: [URLQueryItem] = [], limit: Int = 32 * 1024 * 1024) async throws -> (Data, HTTPURLResponse) {
+    func protectedData(path: String, token: String, query: [URLQueryItem] = [], limit: Int = 32 * 1024 * 1024, timeout: TimeInterval = 60) async throws -> (Data, HTTPURLResponse) {
         guard path.hasPrefix("/api/v1/"), !path.hasPrefix("//"), !path.contains("?"), !path.contains("#"), !path.contains(".."),
               var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw APIError(status: 0, code: "unsafe_path") }
         parts.path = path; parts.queryItems = query.isEmpty ? nil : query; parts.fragment = nil
         guard let url = parts.url, (try? ViewerReference(url: url, platform: baseURL)) != nil else { throw APIError(status: 0, code: "unsafe_path") }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         let (data, response) = try await transport.data(for: request, delegate: PlatformRedirectGuard(origin: baseURL))
         guard let http = response as? HTTPURLResponse else { throw APIError(status: 0, code: "request_failed") }
@@ -42,6 +42,13 @@ extension PlatformClient {
         }
         guard data.count <= limit else { throw APIError(status: 0, code: "file_too_large") }
         return (data, http)
+    }
+    func conversationSpeech(sessionID: String, responseID: String, part: Int, voice: CompanionVoice, token: String) async throws -> (Data, HTTPURLResponse) {
+        guard UUID(uuidString: sessionID) != nil, UUID(uuidString: responseID) != nil,
+              (0..<100).contains(part) else { throw APIError(status: 0, code: "invalid_speech_request") }
+        return try await protectedData(path: "/api/v1/companion/sessions/\(sessionID)/responses/\(responseID)/speech", token: token,
+            query: [.init(name: "format", value: "wav"), .init(name: "part", value: String(part)), .init(name: "voice", value: voice.rawValue)],
+            limit: 12 * 1024 * 1024, timeout: 90)
     }
     func attachConversationFile(sessionID: String, name: String, data: Data, token: String) async throws -> AttachedFileReply {
         guard UUID(uuidString: sessionID) != nil, data.count <= 10 * 1024 * 1024 else { throw APIError(status: 0, code: "file_too_large") }

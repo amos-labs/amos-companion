@@ -1,10 +1,14 @@
-# AMOS Meeting Companion
+# AMOS Companion
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Version 0.3.0 (20), finalized speech requests and spoken-reply continuity. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app, iOS 26. Version 0.3.0 (22), queued speech recovery and explicit voice-source labels. The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
 
 ## Current development slice
+
+Build22 gives stored reply speech a dedicated 90-second request budget, covering the platform's bounded 75-second voice queue/synthesis budget plus network margin. Other protected downloads remain at60 seconds. Session/response UUIDs and part ranges are validated before sending the bearer token; the existing origin and redirect guards remain. Written completion waits for expected live audio instead of starting duplicate synthesis. Preparing voice remains visible and cancellable; lost completion has one bounded recovery. Speaking identifies the captured George/Bella server voice or explicitly says iPhone voice · fallback. Voice, speech, echo, pace, approval and company-switching behavior otherwise stay intact. All100 local simulator tests passed with the repository's signed simulator entitlements. Full hosted validation and TestFlight distribution are separate release steps.
+
+The matching platform fix is [PR1344](https://github.com/amos-labs/amos-managed-platform/pull/1344): two independent synthesis slots, bounded/cancellable admission, scoped waits and complete British phrase boundaries at unchanged native1.18. The user preferred the before/after candidate sample; production upgrade and physical-phone acceptance remain separate checks. Build21 remains the current TestFlight release until these checks and rollout finish.
 
 Build20 disables the recognizer’s lower-accuracy fast-results mode while retaining live captions, then finalizes provisional on-device recognition before automatic Conversation/Meeting request submission while keeping capture running. It waits for final-result delivery and reads the latest text afterward; a failed finalization retains the Conversation draft for explicit Send. Already-final speech and immediate stop/wake behavior remain. Pausing or changing scope cancels the old submission. All92 local simulator tests pass, including a provisional “lungest”→final “longest” correction and a legitimate “lung” that stays unchanged. This fixes premature submission, not every possible recognition or pronunciation error; physical acceptance remains required.
 

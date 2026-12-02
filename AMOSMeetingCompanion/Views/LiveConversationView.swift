@@ -104,7 +104,8 @@ struct LiveConversationView: View {
                             .foregroundStyle(model.word == "Hearing you" ? AmosTheme.mint : .white)
                             .accessibilityIdentifier("conversationVoiceStatus")
                         if model.speaking, let source = model.speechSource { Text(source).font(.caption).foregroundStyle(AmosTheme.secondary) }
-                        if model.speaking || model.state.isBusy { Button("Stop") { model.stopReply() }.font(.footnote) }
+                        else if model.preparingVoice { Text("Your reply is being prepared.").font(.caption).foregroundStyle(AmosTheme.secondary) }
+                        if model.speaking || model.preparingVoice || model.state.isBusy { Button("Stop") { model.stopReply() }.font(.footnote) }
                         else if model.session != nil && !model.connected { Button("Reconnect") { Task { await model.connect() } }.font(.footnote) }
                     }
                     Spacer()
