@@ -91,7 +91,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                let text = self.state.messages.first(where: { $0.id == id })?.text, !text.isEmpty {
                 let clean = ConversationReplyText.plainSpeech(text)
                 guard !clean.isEmpty else { return }
-                self.beginSpeechOutput(id: id, source: "iPhone voice")
+                self.beginSpeechOutput(id: id, source: (self.responseVoices[id] ?? self.requestedVoice).fallbackSource)
                 self.localVoice.speak(SpeechPace.utterance(clean, voice: self.responseVoices[id] ?? self.requestedVoice))
             }
         }
@@ -269,11 +269,11 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         voiceTask?.cancel(); voiceTask = nil; fallbackPlayer?.stop(); localVoice.stopSpeaking(at: .immediate)
         playback.interrupt(reason: "stop_phrase", notifyServer: false); audio.endSpeechOutput(); speaking = false; level = 0
     }
-    private func beginSpeechOutput(id: String, source: String = "AMOS voice") {
+    private func beginSpeechOutput(id: String, source: String? = nil) {
         // Accepted user speech may already be waiting for its debounce. Keep
         // that turn; the input gate rejects speaker echo before turn assembly.
         audio.beginSpeechOutput(text: state.messages.first(where: { $0.id == id })?.text ?? "")
-        speechSource = source; speaking = true
+        speechSource = source ?? (responseVoices[id] ?? requestedVoice).serverSource; speaking = true
     }
     func transcribed(_ span: TranscriptSpan) {
         guard microphoneActive, span.endMS > committedThrough, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -433,16 +433,15 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             } catch {
                 guard !Task.isCancelled, currentEpoch == epoch, speak else { return }
                 let utterance = SpeechPace.utterance(text, voice: selectedVoice)
-                beginSpeechOutput(id: id, source: "iPhone voice"); localVoice.speak(utterance)
+                beginSpeechOutput(id: id, source: selectedVoice.fallbackSource); localVoice.speak(utterance)
             }
         }
     }
     private func fetchSpeech(session: ConversationSession, response: String, part: Int, voice: CompanionVoice, epoch expected: UUID) async throws -> (Data, HTTPURLResponse) {
         let bearer = try await token(false)
         guard epoch == expected, !Task.isCancelled else { throw CancellationError() }
-        let path = "/api/v1/companion/sessions/\(session.sessionID)/responses/\(response)/speech"
-        return try await api.protectedData(path: path, token: bearer,
-            query: [.init(name: "format", value: "wav"), .init(name: "part", value: String(part)), .init(name: "voice", value: voice.rawValue)], limit: 12 * 1024 * 1024)
+        return try await api.conversationSpeech(sessionID: session.sessionID, responseID: response,
+            part: part, voice: voice, token: bearer)
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in

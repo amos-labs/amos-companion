@@ -16,4 +16,6 @@ enum CompanionVoice: String, CaseIterable, Identifiable {
         }
     }
     var language: String { self == .british ? "en-GB" : "en-US" }
+    var serverSource: String { "AMOS voice · \(label)" }
+    var fallbackSource: String { "iPhone voice · fallback" }
 }

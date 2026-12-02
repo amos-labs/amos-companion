@@ -201,6 +201,33 @@ extension PlatformRequestTests {
 }
 
 extension PlatformRequestTests {
+    func testSpeechWaitAllowsTheOwnedQueueButOtherDownloadsKeepTheirBudget() async throws {
+        let host = "voice-wait.test.invalid", session = UUID().uuidString, response = UUID().uuidString
+        StubRegistry.shared.set(host: host, status: 200, data: Data([1,0,2,0]))
+        let api = client(host)
+        _ = try await api.conversationSpeech(sessionID: session, responseID: response, part: 2, voice: .american, token: "test-only")
+        let speech = try XCTUnwrap(StubRegistry.shared.request(host: host))
+        XCTAssertEqual(speech.timeoutInterval, 90)
+        XCTAssertEqual(speech.url?.path, "/api/v1/companion/sessions/\(session)/responses/\(response)/speech")
+        XCTAssertEqual(speech.value(forHTTPHeaderField: "Authorization"), "Bearer test-only")
+        let query = try XCTUnwrap(URLComponents(url: try XCTUnwrap(speech.url), resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), ["format":"wav", "part":"2", "voice":"af_bella"])
+        _ = try await api.protectedData(path: "/api/v1/files/example", token: "test-only")
+        XCTAssertEqual(StubRegistry.shared.request(host: host)?.timeoutInterval, 60)
+    }
+
+    func testSpeechRejectsUnsafeIdentifiersAndOutOfRangePartsBeforeSendingBearer() async {
+        let host = "voice-unsafe.test.invalid", id = UUID().uuidString
+        for (session, response, part) in [("../auth/login",id,0),(id,"https://elsewhere.example",0),(id,id,-1),(id,id,100)] {
+            do {
+                _ = try await client(host).conversationSpeech(sessionID: session, responseID: response, part: part, voice: .british, token: "test-only")
+                XCTFail("Unsafe speech path accepted")
+            } catch let error as APIError { XCTAssertEqual(error.code, "invalid_speech_request") }
+            catch { XCTFail("Unexpected error") }
+        }
+        XCTAssertNil(StubRegistry.shared.request(host: host))
+    }
+
     func testConversationCreateUsesFrozenBodyAndDoesNotRequireMeetingExpiry() async throws {
         let host = "conversation.test.invalid", id = UUID().uuidString
         let json: [String: Any] = ["session_id":id,"mode":"conversation","model":"included",
