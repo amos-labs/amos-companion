@@ -6,7 +6,7 @@
 4. In Conversation, verify the source caption identifies AMOS voice · George/Bella. If the server audio is unavailable and the iPhone speaks, it must explicitly identify iPhone voice · fallback.
 5. Pause capture and send typed text on the same session; verify audible recovery. Switch company and confirm older audio/drafts do not return.
 
-96 local simulator tests pass; these do not establish audible phone quality or real acoustic echo rejection. Platform PR1344 and its reviewed sidecar upgrade must be live before declaring multi-user production acceptance. Distribution remains TestFlight-only.
+100 local simulator tests pass; these do not establish audible phone quality or real acoustic echo rejection. Platform PR1344 and its reviewed sidecar upgrade must be live before declaring multi-user production acceptance. Distribution remains TestFlight-only.
 
 ---
 

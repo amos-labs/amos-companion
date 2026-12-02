@@ -3,6 +3,49 @@ import AVFoundation
 @testable import AMOSMeetingCompanion
 
 final class ConversationAudioDeliveryTests: XCTestCase {
+    func testWrittenCompletionWaitsForExpectedLiveVoiceInsteadOfDuplicatingSynthesis() {
+        var recovery = ConversationVoiceRecovery()
+        XCTAssertEqual(recovery.textFinished("reply", liveExpected: true), .wait)
+        XCTAssertEqual(recovery.waitingID, "reply")
+        recovery.heard("reply")
+        XCTAssertEqual(recovery.liveFinished("reply"), .none)
+        XCTAssertEqual(recovery.waitExpired("reply"), .none)
+        XCTAssertNil(recovery.waitingID)
+    }
+    func testSilentLiveCompletionAllowsExactlyOneFallbackAfterTextCompletion() {
+        for audioFirst in [false, true] {
+            var recovery = ConversationVoiceRecovery()
+            if audioFirst {
+                XCTAssertEqual(recovery.liveFinished("reply"), .none)
+                XCTAssertEqual(recovery.textFinished("reply", liveExpected: true), .fetch)
+            } else {
+                XCTAssertEqual(recovery.textFinished("reply", liveExpected: true), .wait)
+                XCTAssertEqual(recovery.liveFinished("reply"), .fetch)
+            }
+            XCTAssertEqual(recovery.liveFinished("reply"), .none)
+            XCTAssertEqual(recovery.waitExpired("reply"), .none)
+        }
+    }
+    func testCancelledWaitCannotFetchOrStopANewerReply() {
+        var recovery = ConversationVoiceRecovery()
+        XCTAssertEqual(recovery.textFinished("old", liveExpected: true), .wait)
+        recovery.cancel("old")
+        XCTAssertEqual(recovery.textFinished("new", liveExpected: true), .wait)
+        XCTAssertEqual(recovery.waitExpired("old"), .none)
+        XCTAssertEqual(recovery.liveFinished("old"), .none)
+        XCTAssertEqual(recovery.waitingID, "new")
+        recovery.heard("old")
+        XCTAssertEqual(recovery.waitingID, "new")
+    }
+    func testLostLiveCompletionHasOneBoundedRecoveryAndNonLiveSessionsRecoverImmediately() {
+        var recovery = ConversationVoiceRecovery()
+        XCTAssertEqual(recovery.textFinished("queued", liveExpected: true), .wait)
+        XCTAssertEqual(recovery.waitExpired("queued"), .fetch)
+        XCTAssertEqual(recovery.waitExpired("queued"), .none)
+        XCTAssertEqual(recovery.textFinished("non-live", liveExpected: false), .fetch)
+        XCTAssertEqual(recovery.textFinished("non-live", liveExpected: false), .none)
+    }
+
     @MainActor func testReplyRestartsOutputAfterMicrophonePauseWithoutReconnect() throws {
         var running = true, starts = 0, frames = 0
         let output = ConversationAudioDelivery(prepare: { capturing in

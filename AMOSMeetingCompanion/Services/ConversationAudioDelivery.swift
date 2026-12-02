@@ -1,5 +1,42 @@
 import Foundation
 
+/// Written completion does not mean the live speaker has finished preparing.
+/// Permit exactly one recovery request, after live completion or a bounded wait.
+struct ConversationVoiceRecovery {
+    enum Action: Equatable { case none, wait, fetch }
+    private var textReady: Set<String> = []
+    private var liveDone: Set<String> = []
+    private var audible: Set<String> = []
+    private var cancelled: Set<String> = []
+    private var fetching: Set<String> = []
+    private(set) var waitingID: String?
+
+    mutating func textFinished(_ id: String, liveExpected: Bool) -> Action {
+        textReady.insert(id)
+        guard !audible.contains(id), !cancelled.contains(id), !fetching.contains(id) else { return .none }
+        waitingID = id
+        if liveExpected && !liveDone.contains(id) { return .wait }
+        fetching.insert(id); return .fetch
+    }
+    mutating func liveFinished(_ id: String) -> Action {
+        liveDone.insert(id)
+        guard textReady.contains(id) else { return .none }
+        return textFinished(id, liveExpected: false)
+    }
+    mutating func waitExpired(_ id: String) -> Action {
+        guard waitingID == id else { return .none }
+        return textFinished(id, liveExpected: false)
+    }
+    mutating func heard(_ id: String) {
+        audible.insert(id)
+        if waitingID == id { waitingID = nil }
+    }
+    mutating func cancel(_ id: String?) {
+        if let id { cancelled.insert(id) }
+        if waitingID == id { waitingID = nil }
+    }
+}
+
 /// The websocket may stay connected after capture has released the audio engine.
 /// Prepare output for each accepted live frame, not only when opening the socket.
 @MainActor
