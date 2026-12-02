@@ -10,6 +10,11 @@ struct CodingJobsView: View {
         NavigationStack {
             List {
                 Section {
+                    Toggle("Worker decisions for this company", isOn: Binding(
+                        get: { model.decisionInboxEnabled }, set: { model.setDecisionInbox($0) }))
+                }
+                if model.decisionInboxEnabled { WorkerDecisionSection(model: model) }
+                Section {
                     Text("Review coding jobs shared from your computer. No meeting or microphone is needed.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -123,4 +128,31 @@ private func codingReviewError(_ error: Error) -> String {
         }
     }
     return "Could not load the coding review. Check your connection and try again."
+}
+
+struct WorkerDecisionSection: View {
+    let model: CompanionModel
+    var body: some View {
+        Section("Worker decisions · " + model.selectedCompany) {
+            if let notice = model.decisionNotice { Text(notice).foregroundStyle(.secondary) }
+            if model.workerDecisions.isEmpty && model.decisionNotice == nil { Text("No worker decisions").foregroundStyle(.secondary) }
+            ForEach(model.workerDecisions) { row in
+                DisclosureGroup {
+                    Text("Start a disposable PostgreSQL database and run these checks.")
+                    ForEach(Array(row.spec.checks.enumerated()), id: \.offset) { item in Text(item.element).font(.body.monospaced()) }
+                    Text("Base commit: " + row.spec.base).textSelection(.enabled)
+                    Text("Patch SHA-256: " + row.spec.patch_sha256).textSelection(.enabled)
+                    Text(Date(timeIntervalSince1970: row.spec.expires_at), style: .relative)
+                    if row.needsReview {
+                        Link("Review and decide", destination: model.api.baseURL.appending(path: "worker-decisions/\(row.id.uuidString.lowercased())"))
+                    }
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text("Job " + row.spec.job_id)
+                        Text(row.status.replacingOccurrences(of: "_", with: " ")).font(.caption)
+                    }
+                }
+            }
+        }
+    }
 }

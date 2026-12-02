@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var showingDecisions = false
     @Bindable var model: CompanionModel
     var body: some View {
         ZStack {
@@ -9,6 +11,23 @@ struct ContentView: View {
             case .signIn: SignInView(model: model)
             case .companies: CompanyView(model: model)
             case .room: CompanionHomeView(model: model)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if model.screen == .room, model.decisionInboxEnabled, model.workerDecisions.contains(where: { $0.inProgress }) {
+                Button { showingDecisions = true } label: {
+                    Label(model.workerDecisions.contains(where: { $0.needsReview }) ? "Worker needs a decision" : "Worker check in progress", systemImage: "list.bullet.clipboard")
+                }.buttonStyle(.borderedProminent)
+            }
+        }
+        .sheet(isPresented: $showingDecisions) {
+            NavigationStack { List { WorkerDecisionSection(model: model) }.navigationTitle("Worker decisions") }
+        }
+        .task(id: "\(phase == .active)-\(model.screen == .room)-\(model.decisionInboxEnabled)-\(model.decisionRevision)") {
+            guard phase == .active, model.screen == .room, model.decisionInboxEnabled else { return }
+            while !Task.isCancelled {
+                await model.refreshDecisions()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
         .preferredColorScheme(.dark)

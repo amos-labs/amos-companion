@@ -14,6 +14,46 @@ final class CompanionModel {
     var operatorProjection = OperatorProjection()
     var switchingCompany = false
     private var companyEpoch = UUID()
+    var decisionInboxEnabled = false
+    var workerDecisions: [WorkerDecision] = []
+    var decisionNotice: String?
+    var decisionRevision = 0
+    private var decisionCompany: UUID?
+    private var decisionPreference: String? {
+        guard let identity else { return nil }
+        return "worker-decisions/\(api.baseURL.absoluteString)/\(identity.tenantID)/\(identity.userID)"
+    }
+    private func clearDecisions() {
+        workerDecisions = []; decisionCompany = nil; decisionNotice = nil
+        decisionInboxEnabled = false; decisionRevision += 1
+    }
+    func setDecisionInbox(_ enabled: Bool) {
+        guard let key = decisionPreference else { return }
+        clearDecisions()
+        UserDefaults.standard.set(enabled, forKey: key)
+        decisionInboxEnabled = enabled
+    }
+    func refreshDecisions() async {
+        guard decisionInboxEnabled, !switchingCompany, let identity else { return }
+        let epoch = companyEpoch, revision = decisionRevision
+        let account = WorkerAccount(tenant: identity.tenantID, user: identity.userID)
+        do {
+            let token = try await auth.token()
+            let company: UUID
+            if let known = decisionCompany { company = known }
+            else { company = try await api.workerCompany(account, token: token) }
+            let rows = try await api.workerDecisions(account, company: company, token: token)
+            try Task.checkCancellation()
+            guard epoch == companyEpoch, revision == decisionRevision, decisionInboxEnabled else { return }
+            decisionCompany = company; workerDecisions = rows; decisionNotice = nil
+        } catch {
+            guard epoch == companyEpoch, revision == decisionRevision, !Task.isCancelled else { return }
+            if let failure = error as? APIError, [401, 403].contains(failure.status) {
+                workerDecisions = []; decisionCompany = nil
+                decisionNotice = "Sign in with access to this company’s worker decisions."
+            } else { decisionNotice = "Worker decisions could not be refreshed." }
+        }
+    }
     private var contextTask: Task<Void, Never>?
     var screen: Screen = .signIn
     var email = ""
@@ -65,6 +105,7 @@ final class CompanionModel {
         auth = companyAuth
         conversation = ConversationModel(api: api, token: { force in try await companyAuth.token(force: force) })
         playback = PlatformPCMPlayer(engine: audio.engine)
+        conversation.onDecisionChanged = { [weak self] in self?.decisionRevision += 1 }
         conversation.onWorkChanged = { [weak self] in self?.refreshOperatorContext() }
         conversation.approveDecision = { [weak self] approval, approve in
             guard let self, let identity = self.identity, let keyID = identity.approvalKeyID,
@@ -140,7 +181,9 @@ final class CompanionModel {
         else { start() }
     }
     private func acceptIdentity(_ login: LoginResponse) {
+        clearDecisions()
         identity = login
+        if let key = decisionPreference { decisionInboxEnabled = UserDefaults.standard.bool(forKey: key) }
         memberships = login.tenants.filter(\.isActive)
         selectedCompany = memberships.first(where: { $0.tenantID == login.tenantID })?.tenantName ?? login.tenantSlug
         password = ""
@@ -184,6 +227,7 @@ final class CompanionModel {
     func switchCompany(to membership: CompanyMembership) {
         guard !busy, !switchingCompany, membership.isActive,
               let original = identity, membership.tenantID != original.tenantID else { return }
+        clearDecisions()
         conversation.clearVisibleScope()
         end(reason: "company_switch")
         companyEpoch = UUID(); let epoch = companyEpoch
@@ -275,6 +319,7 @@ final class CompanionModel {
         }
     }
     func signOut() {
+        clearDecisions()
         browserSignIn.cancel(); conversation.disconnect(clearSaved: true)
         companyEpoch = UUID(); contextTask?.cancel(); operatorProjection.clear()
         messageDraft = ""; destination = .conversation; meetingMode = false; switchingCompany = false; busy = false
@@ -532,6 +577,7 @@ final class CompanionModel {
         logger.debug("Capture state \(self.session.capture.rawValue, privacy: .public)")
         let p = event.payload
         switch event.type {
+        case "worker.decision_changed": decisionRevision += 1
         case "session.ready":
             do {
                 if !session.locallyPaused { try audio.startCapture(); microphoneActive = true }

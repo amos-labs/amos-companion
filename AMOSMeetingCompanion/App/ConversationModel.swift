@@ -19,6 +19,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var error: String?
     var transferBusy = false
     var shareURL: URL?
+    var onDecisionChanged: (() -> Void)?
     var onWorkChanged: (() -> Void)?
     var approveDecision: ((ConversationApproval, Bool) async throws -> Void)?
     var nativeApprovalsAvailable = false
@@ -397,6 +398,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         if event.type == "display.present" || event.type == "display.clear" { presentation.receive(type: event.type, payload: p) }
+        if event.type == "worker.decision_changed" { onDecisionChanged?() }
         if event.type.hasPrefix("work.") { onWorkChanged?() }
         if event.type == "response.done", let id = p["response_id"]?.string, speak,
            p["status"]?.string == "completed", !heardAudio.contains(id), !ignoredResponses.contains(id),
