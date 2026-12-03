@@ -53,6 +53,23 @@ final class PlatformRequestTests: XCTestCase {
         config.protocolClasses = [ContractURLProtocol.self]
         return PlatformClient(baseURL: URL(string: "https://\(host)")!, transport: URLSession(configuration: config))
     }
+    func testWorkerInboxUsesPinnedAccountAndFiltersPersonalDecisions() async throws {
+        let host = "worker-inbox.test.invalid"
+        let company = UUID(), personal = UUID(), id = UUID()
+        let account = WorkerAccount(tenant: UUID().uuidString, user: UUID().uuidString)
+        func row(_ conversation: UUID) -> [String: Any] {
+            ["status": "pending", "spec": ["action_id": id.uuidString, "conversation_id": conversation.uuidString,
+                "job_id":"job", "base":"base", "patch_sha256":"digest", "action":"isolated_postgres",
+                "expires_at": Date.now.timeIntervalSince1970 + 60, "checks":["bundle exec rspec"]] as [String: Any]]
+        }
+        StubRegistry.shared.set(host: host, status: 200, data: try JSONSerialization.data(withJSONObject: ["decisions":[row(personal),row(company)]]))
+        let result = try await client(host).workerDecisions(account, company: company, token: "test")
+        XCTAssertEqual(result.map(\.id), [id])
+        XCTAssertTrue(try XCTUnwrap(result.first).needsReview)
+        let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-AMOS-Tenant"), account.tenant.lowercased())
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-AMOS-User"), account.user.lowercased())
+    }
     func testLoginErrorMapsWithoutLeakingServerDetails() async throws {
         let host = "login.test.invalid"
         StubRegistry.shared.set(host: host, status: 401,

@@ -10,10 +10,21 @@ final class CompanionModel {
     enum Destination: Hashable { case conversation, work, coding, account }
     var destination: Destination = .conversation
     var meetingMode = false
-    var messageDraft = ""
+    private var legacyDraft = ""
+    var messageDraft: String {
+        get { continuity.enabled ? continuity.draft : legacyDraft }
+        set { if continuity.enabled { continuity.draft = newValue } else { legacyDraft = newValue } }
+    }
     var operatorProjection = OperatorProjection()
     var switchingCompany = false
     private var companyEpoch = UUID()
+    var decisionInboxEnabled: Bool { continuity.enabled }
+    var workerDecisions: [WorkerDecision] { continuity.decisions }
+    var decisionNotice: String? { workerDecisionsModel.notice ?? continuity.notice }
+    var decisionRevision = 0
+    private func clearDecisions() { continuity.configure(account:nil); workerDecisionsModel.contextChanged(); decisionRevision += 1 }
+    func setDecisionInbox(_ enabled: Bool) { continuity.setEnabled(enabled); decisionRevision += 1 }
+    func refreshDecisions() async { await continuity.refresh(); workerDecisionsModel.refreshed() }
     private var contextTask: Task<Void, Never>?
     var screen: Screen = .signIn
     var email = ""
@@ -32,7 +43,10 @@ final class CompanionModel {
     var outputLevel: Double = 0
     var voiceAvailable = true
     var companies: [String] { memberships.map(\.tenantName) }
-    let api = PlatformClient.configured
+    let api: PlatformClient
+    let continuity: ContinuityModel
+    let workerDecisionsModel: WorkerDecisionModel
+    private let workerPush: WorkerOutcomePush
     private let auth: CompanyAuth
     let conversation: ConversationModel
     private let browserSignIn = BrowserSignIn()
@@ -60,23 +74,67 @@ final class CompanionModel {
     private let warningVoice = AVSpeechSynthesizer()
     private let logger = Logger(subsystem: "com.amoslabs.meetingcompanion", category: "session")
 
-    init() {
-        let companyAuth = CompanyAuth(api: api)
+    init(api client: PlatformClient = .configured, loginStorage: any LoginStorage = DeviceLoginStorage(),
+         continuityStore: ContinuityStore? = try? ContinuityStore(), preferences: UserDefaults = .standard, monitorNetwork: Bool = true) {
+        api = client
+        let companyAuth = CompanyAuth(api: client,storage:loginStorage)
         auth = companyAuth
-        conversation = ConversationModel(api: api, token: { force in try await companyAuth.token(force: force) })
+        let shared = ContinuityModel(api:client,token:{ force in try await companyAuth.token(force:force) },store:continuityStore,preferences:preferences,monitorNetwork:monitorNetwork)
+        continuity = shared
+        workerDecisionsModel = WorkerDecisionModel(continuity:shared,api:client,token:{ force in try await companyAuth.token(force:force) })
+        workerPush = WorkerOutcomePush(api:client,token:{ force in try await companyAuth.token(force:force) })
+        conversation = ConversationModel(api: client, token: { force in try await companyAuth.token(force: force) })
         playback = PlatformPCMPlayer(engine: audio.engine)
+        continuity.onContext = { [weak self] link, _ in
+            guard let self else { return }
+            self.conversation.setContinuityContext(link,managed:self.continuity.enabled,privateMode:self.continuity.enabled && self.continuity.stream == .private)
+        }
+        continuity.onInvalidated = { [weak self] in
+            self?.workerPush.stop()
+            self?.workerDecisionsModel.contextChanged()
+            self?.conversation.resetLinkedSession()
+        }
+        continuity.onScopeChange = { [weak self] in self?.workerDecisionsModel.contextChanged(); self?.conversation.handleInterruption() }
+        continuity.onForeground = { [weak self] in self?.workerDecisionsModel.cancelReviewOnly(); self?.conversation.handleInterruption() }
+        continuity.onForgotten = { [weak self] in self?.conversation.discardLinkedContext() }
+        continuity.onWorkersChanged = { [weak self] in
+            guard let self else { return }
+            self.workerDecisionsModel.refreshed()
+            self.workerPush.configure(self.continuity.ready ? self.continuity.scope : nil)
+        }
+        workerPush.onAuthorizationFailure = { [weak shared] in shared?.lockScope() }
+        conversation.beforeInput = { [weak shared] in await shared?.authorizeInput() ?? false }
+        conversation.onAuthorizationFailure = { [weak shared] in shared?.lockScope() }
+        conversation.onLinkedConnectionLost = { [weak shared] in shared?.requireCatchup() }
+        conversation.onHistoryChanged = { [weak shared] in Task { await shared?.refresh() } }
+        workerDecisionsModel.primaryKeyID = { [weak self] in self?.identity?.oauthClientID != nil ? self?.identity?.approvalKeyID : nil }
+        workerDecisionsModel.readback = { [weak self] text, ready, cancelled in
+            guard let self else { throw CancellationError() }
+            self.prepareConversation()
+            try await self.conversation.readWorkerDecision(text,ready:ready,cancelled:cancelled)
+        }
+        workerDecisionsModel.cancelReadback = { [weak self] in self?.conversation.cancelWorkerDecisionReadback() }
+        workerDecisionsModel.announce = { [weak self] in self?.conversation.announceWorkerStatus($0) }
+        conversation.onWorkerChoice = { [weak self] in self?.workerDecisionsModel.heard($0) ?? false }
+        conversation.onDecisionChanged = { [weak self] in self?.decisionRevision += 1 }
         conversation.onWorkChanged = { [weak self] in self?.refreshOperatorContext() }
         conversation.approveDecision = { [weak self] approval, approve in
             guard let self, let identity = self.identity, let keyID = identity.approvalKeyID,
                   identity.oauthClientID != nil else { throw APIError(status: 403, code: "approval_sign_in_required") }
             let epoch = self.companyEpoch
+            let account = WorkerAccount(tenant:identity.tenantID,user:identity.userID)
+            let bearer = try await self.auth.token()
+            guard epoch == self.companyEpoch else { throw CancellationError() }
             let challenge: ApprovalChallenge = try await self.api.post("api/v1/approvals/\(approval.id)/challenge",
-                body: ["decision": approve ? "approve" : "deny"], token: self.auth.token())
+                body: ["decision": approve ? "approve" : "deny"], token: bearer,account:account)
+            guard epoch == self.companyEpoch else { throw CancellationError() }
             try challenge.validate(approvalID: approval.id, approve: approve, company: identity.tenantID, user: identity.userID)
             let signature = try await ApprovalKey.sign(challenge.message, keyID: keyID)
             guard epoch == self.companyEpoch else { throw CancellationError() }
+            let decisionBearer = try await self.auth.token()
+            guard epoch == self.companyEpoch else { throw CancellationError() }
             let _: [String: JSONValue] = try await self.api.post("api/v1/approvals/\(approval.id)/\(approve ? "approve" : "deny")",
-                body: ["challenge_id":challenge.challengeID,"signature":signature], token: self.auth.token())
+                body: ["challenge_id":challenge.challengeID,"signature":signature], token: decisionBearer,account:account)
         }
         SessionCommands.model = self
         SessionCommands.startRouter.suspend()
@@ -140,12 +198,15 @@ final class CompanionModel {
         else { start() }
     }
     private func acceptIdentity(_ login: LoginResponse) {
+        clearDecisions()
         identity = login
+
         memberships = login.tenants.filter(\.isActive)
         selectedCompany = memberships.first(where: { $0.tenantID == login.tenantID })?.tenantName ?? login.tenantSlug
         password = ""
         screen = .room
         conversation.configure(company: login.tenantID, user: login.userID)
+        continuity.configure(account:.init(tenant:login.tenantID,user:login.userID))
         conversation.nativeApprovalsAvailable = login.oauthClientID != nil && login.approvalKeyID != nil
             && ["owner", "admin"].contains(login.role)
         refreshOperatorContext()
@@ -184,6 +245,7 @@ final class CompanionModel {
     func switchCompany(to membership: CompanyMembership) {
         guard !busy, !switchingCompany, membership.isActive,
               let original = identity, membership.tenantID != original.tenantID else { return }
+        clearDecisions()
         conversation.clearVisibleScope()
         end(reason: "company_switch")
         companyEpoch = UUID(); let epoch = companyEpoch
@@ -275,6 +337,7 @@ final class CompanionModel {
         }
     }
     func signOut() {
+        clearDecisions()
         browserSignIn.cancel(); conversation.disconnect(clearSaved: true)
         companyEpoch = UUID(); contextTask?.cancel(); operatorProjection.clear()
         messageDraft = ""; destination = .conversation; meetingMode = false; switchingCompany = false; busy = false
@@ -532,6 +595,7 @@ final class CompanionModel {
         logger.debug("Capture state \(self.session.capture.rawValue, privacy: .public)")
         let p = event.payload
         switch event.type {
+        case "worker.decision_changed": decisionRevision += 1
         case "session.ready":
             do {
                 if !session.locallyPaused { try audio.startCapture(); microphoneActive = true }

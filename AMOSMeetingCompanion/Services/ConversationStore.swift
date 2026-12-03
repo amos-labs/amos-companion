@@ -8,6 +8,7 @@ struct SavedConversation: Codable {
     let session: ConversationSession
     let state: ConversationState
     var presentation: PresentationState? = nil
+    var link: ContinuityLink? = nil
 }
 struct ConversationStore {
     let directory: URL

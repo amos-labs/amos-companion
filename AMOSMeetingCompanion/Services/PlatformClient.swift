@@ -108,9 +108,10 @@ struct PlatformClient: Sendable {
     func createSession(_ body: SessionRequest, accessToken: String) async throws -> SessionResponse {
         try await post("api/v1/companion/sessions", body: body, token: accessToken)
     }
-    func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body, token: String? = nil) async throws -> Response {
+    func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body, token: String? = nil, account: WorkerAccount? = nil) async throws -> Response {
         guard baseURL.scheme == "https", baseURL.host != nil else { throw APIError(status: 0, code: "invalid_host") }
         var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: 30)
+        try account?.pin(&request)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

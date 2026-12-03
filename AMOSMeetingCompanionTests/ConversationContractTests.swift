@@ -5,6 +5,15 @@ final class ConversationContractTests: XCTestCase {
     private func event(_ type: String, seq: Int? = 1, live: Bool? = nil, payload: [String: JSONValue] = [:], session: String = "session") -> ConversationEvent {
         .init(schemaVersion: 1, eventID: UUID(), sessionID: session, seq: seq, live: live, type: type, payload: payload)
     }
+    func testWorkerDecisionHintPreservesChatAndReplayCursor() {
+        var state = ConversationState()
+        state.submitted("Keep talking")
+        XCTAssertTrue(state.apply(event("worker.decision_changed", seq: nil, live: true), sessionID: "session"))
+        XCTAssertFalse(state.apply(event("worker.decision_changed", seq: nil, live: true, session: "other"), sessionID: "session"))
+        XCTAssertEqual(state.lastServerSeq, 0)
+        XCTAssertEqual(state.messages.last?.text, "Keep talking")
+        XCTAssertTrue(state.sending)
+    }
     func testOldInterruptedReplyCannotClearANewerQuestionsThinkingState() {
         var state = ConversationState()
         state.submitted("First question")

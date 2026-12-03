@@ -19,7 +19,24 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var error: String?
     var transferBusy = false
     var shareURL: URL?
+    var onDecisionChanged: (() -> Void)?
     var onWorkChanged: (() -> Void)?
+    var onHistoryChanged: (() -> Void)?
+    var onLinkedConnectionLost: (() -> Void)?
+    var onAuthorizationFailure: (() -> Void)?
+    var beforeInput: (() async -> Bool)?
+    var onWorkerChoice: ((String) -> Bool)?
+    private(set) var continuityLink: ContinuityLink?
+    private(set) var managedContinuity = false
+    private(set) var privateMode = false
+    var privateAvailable: Bool { privateEngine.available }
+    var scopeVersion: UUID { epoch }
+    private let privateEngine: any PrivateConversationEngine
+    private var privateTask: Task<Void,Never>?
+    private var workerReadback: AVSpeechUtterance?
+    private var workerReady: (@MainActor () -> Void)?
+    private var workerCancelled: (@MainActor () -> Void)?
+    private var awaitingWorkerChoice = false
     var approveDecision: ((ConversationApproval, Bool) async throws -> Void)?
     var nativeApprovalsAvailable = false
     let api: PlatformClient
@@ -52,8 +69,10 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     private var voiceRecovery = ConversationVoiceRecovery()
     var preparingVoice: Bool { voiceRecovery.waitingID != nil }
     var word: String {
+        if workerReadback != nil { return "Reviewing decision" }
+        if awaitingWorkerChoice { return "Listening for your decision" }
         if starting { return "Preparing" }
-        if session != nil && !connected { return "Reconnecting" }
+        if connection != nil && !connected { return "Reconnecting" }
         if speaking { return "Speaking" }
         if microphoneActive, !partial.isEmpty { return "Hearing you" }
         if submittingVoice || state.isBusy { return "Thinking" }
@@ -61,11 +80,13 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         return microphoneActive ? "Listening" : "Ready"
     }
     init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init(),
-         finalizeRecognition: (@MainActor (Int) async throws -> Void)? = nil) {
+         finalizeRecognition: (@MainActor (Int) async throws -> Void)? = nil,
+         privateEngine: (any PrivateConversationEngine)? = nil) {
         let audio = RoomAudio()
         self.audio = audio
         self.finalizeRecognition = finalizeRecognition ?? { through in try await audio.finalizeTranscript(through: through) }
         self.api = api; self.token = token; self.store = store
+        self.privateEngine = privateEngine ?? OnDeviceConversation()
         playback = PlatformPCMPlayer(engine: audio.engine, maximumFrames: 1200)
         delivery = ConversationAudioDelivery(audio: audio, playback: playback)
         super.init()
@@ -121,7 +142,34 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             #endif
         } catch { self.error = "The saved conversation could not be opened. Start a new conversation." }
     }
+    private var storageCompany: String {
+        guard let link = continuityLink else { return company }
+        return company + "/continuity/" + link.scope.conversation.uuidString + "/" + link.model.rawValue + "/" + String(link.clearAfter)
+    }
+    func resetLinkedSession() {
+        guard managedContinuity else { return }
+        disconnect(); session = nil; state = ConversationState(); heardAudio = []; ignoredResponses = []
+    }
+    func discardLinkedContext() {
+        let previous = connection, response = state.activeResponseID ?? voiceResponseID
+        connection = nil
+        if managedContinuity { store.remove(host:api.baseURL.absoluteString,company:storageCompany,user:user) }
+        resetLinkedSession()
+        previous?.interruptAndClose(response)
+    }
+    func setContinuityContext(_ link: ContinuityLink?, managed: Bool, privateMode: Bool) {
+        guard continuityLink != link || managedContinuity != managed || self.privateMode != privateMode else { return }
+        disconnect(); session = nil; state = ConversationState(); presentation = PresentationState()
+        heardAudio = []; ignoredResponses = []; privateEngine.reset()
+        continuityLink = link; managedContinuity = managed; self.privateMode = privateMode
+        if let link, let saved = try? store.load(host:api.baseURL.absoluteString,company:storageCompany,user:user), saved.link == link {
+            session = saved.session; state = saved.state
+            // Canonical text comes only from the drained SQLite feed, never from a replay cache.
+            state.messages = []; state.sending = false
+        }
+    }
     func disconnect(clearSaved: Bool = false) {
+        cancelWorkerDecisionReadback(); privateTask?.cancel(); privateTask = nil; privateEngine.reset()
         epoch = UUID(); interruptionTask?.cancel(); interruptionTask = nil; connection?.close(); connection = nil; connected = false; starting = false; transferBusy = false; approvalBusy = false
         pauseMicrophone(); stopLocalAudio(); presentation.hide(); shareURL = nil
         voiceRecovery = ConversationVoiceRecovery()
@@ -131,7 +179,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     func clearVisibleScope() {
         disconnect(); state = ConversationState(); session = nil; company = ""; user = ""
     }
-    func newConversation() { store.remove(host: api.baseURL.absoluteString, company: company, user: user); disconnect(); session = nil; state = ConversationState(); heardAudio = []; ignoredResponses = [] }
+    func newConversation() { if !privateMode { store.remove(host: api.baseURL.absoluteString, company: storageCompany, user: user) }; disconnect(); session = nil; state = ConversationState(); heardAudio = []; ignoredResponses = [] }
     func connect(voice: Bool = false) async {
         #if DEBUG
         startupDiagnostic("AMOS conversation connect requested: starting=\(starting) scoped=\(!company.isEmpty) savedSession=\(session != nil)")
@@ -140,14 +188,36 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         let currentEpoch = epoch
         starting = true; error = nil
         defer { if epoch == currentEpoch { starting = false } }
+        if let beforeInput {
+            let allowed = await beforeInput()
+            guard epoch == currentEpoch else { return }
+            guard allowed else { error = "Reconnect shared history before starting this conversation."; return }
+        }
+        guard epoch == currentEpoch else { return }
+        if privateMode {
+            guard privateAvailable else { error = "Private mode needs an iPhone with Apple Intelligence enabled and its on-device model ready. Nothing was sent to AMOS."; return }
+            connected = true
+            if voice { do { try await enableMicrophone() } catch { self.error = "The microphone could not start." } }
+            return
+        }
+        guard !managedContinuity || continuityLink != nil else { error = "Shared history is still syncing. Try again when it’s ready."; return }
         do {
             if session == nil {
                 let created: ConversationSession
                 #if DEBUG
                 startupDiagnostic("AMOS conversation: requesting session")
                 #endif
-                do { created = try await api.conversationSession(token: token(false)) }
-                catch let e as APIError where e.status == 401 { created = try await api.conversationSession(token: token(true)) }
+                let link = continuityLink
+                do {
+                    let bearer = try await token(false)
+                    guard epoch == currentEpoch else { return }
+                    created = try await api.conversationSession(token:bearer,link:link)
+                }
+                catch let e as APIError where e.status == 401 && link == nil {
+                    let bearer = try await token(true)
+                    guard epoch == currentEpoch else { return }
+                    created = try await api.conversationSession(token:bearer)
+                }
                 guard epoch == currentEpoch else { return }
                 guard created.mode == "conversation", PlatformClient.socketURL(base: api.baseURL, path: created.websocketPath, sessionID: created.sessionID) != nil else {
                     throw APIError(status: 0, code: "invalid_socket_path")
@@ -160,9 +230,12 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             guard let session, epoch == currentEpoch else { return }
             if speak, !microphoneActive { try audio.startPlaybackOnly() }
             if connection == nil {
+                let account = continuityLink?.scope.account
                 let client = ConversationConnection(token: token, factory: { [api] bearer in
-                    SystemCompanionSocket(try api.conversationSocket(session, token: bearer))
+                    SystemCompanionSocket(try api.conversationSocket(session, token: bearer,account:account))
                 })
+                client.pinned = account != nil
+                client.onAuthorizationFailure = { [weak self] in self?.onAuthorizationFailure?() }
                 client.cursor = { [weak self] in self?.state.lastServerSeq ?? 0 }
                 client.speak = { [weak self] in self?.speak ?? false }
                 client.voice = { CompanionVoice.selected() }
@@ -173,13 +246,14 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     startupDiagnostic("AMOS conversation: connected=\(value)")
                     #endif
                     if value {
+                        if self.managedContinuity { self.onHistoryChanged?() }
                         self.playback.reset(); self.state.highestGeneration = 0
                         if let approval = self.state.approval {
                             let target = self.connection
                             Task { try? await target?.send("approval.settled", ["approval_id":.string(approval.id)]) }
                         }
                     }
-                    if !value { self.stopLocalAudio(); self.playback.reset(); self.state.highestGeneration = 0; self.pauseMicrophone() }
+                    if !value { self.stopLocalAudio(); self.playback.reset(); self.state.highestGeneration = 0; self.pauseMicrophone(); if self.managedContinuity { self.onLinkedConnectionLost?() } }
                 }
                 client.onEvent = { [weak self] event in guard self?.epoch == currentEpoch else { return }; self?.receive(event) }
                 client.onFailure = { [weak self] message in guard self?.epoch == currentEpoch else { return }; self?.error = message; self?.connection = nil }
@@ -194,6 +268,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             else if speak { try audio.startPlaybackOnly() }
         } catch {
             guard epoch == currentEpoch else { return }
+            if handleAuthorization(error) { return }
             #if DEBUG
             startupDiagnostic("AMOS conversation open failed: status=\((error as? APIError)?.status ?? 0) code=\((error as? APIError)?.code ?? "local")")
             #endif
@@ -205,18 +280,26 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             else { self.error = "AMOS could not open the conversation. Check your connection and try again." }
         }
     }
-    func send(_ text: String, interrupting: Bool = false) async {
+    @discardableResult func send(_ text: String, interrupting: Bool = false) async -> Bool {
+        if workerReadback != nil || awaitingWorkerChoice { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?() }
         #if DEBUG
         startupDiagnostic("AMOS conversation send requested: connected=\(connected) busy=\(state.isBusy) starting=\(starting) transfer=\(transferBusy)")
         #endif
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= 8000, !transferBusy, !state.isBusy || interrupting else { return }
+        guard !text.isEmpty, text.count <= 8000, !transferBusy, !state.isBusy || interrupting else { return false }
         let currentEpoch = epoch
+        if let beforeInput {
+            let allowed = await beforeInput()
+            guard epoch == currentEpoch else { return false }
+            guard allowed else { error = "Reconnect and sync shared history before sending. Nothing was resent."; return false }
+        }
+        guard epoch == currentEpoch, !state.isBusy || interrupting else { return false }
+        if privateMode { return sendPrivate(text) }
         if !connected { await connect() }
-        guard connected, epoch == currentEpoch else { return }
+        guard connected, epoch == currentEpoch else { return false }
         if speaking || preparingVoice { stopReply() }
         if let interruptionTask { await interruptionTask.value }
-        guard epoch == currentEpoch, connected else { return }
+        guard epoch == currentEpoch, connected, !state.isBusy || interrupting else { return false }
         state.submitted(text); persist()
         do {
             guard let connection else { throw APIError(status: 0, code: "not_connected") }
@@ -225,20 +308,27 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             #if DEBUG
             startupDiagnostic("AMOS conversation: message frame sent")
             #endif
+            return true
         }
-        catch { state.sending = false; state.notice = "Delivery was not confirmed. AMOS will not resend this message automatically."; persist() }
+        catch { state.sending = false; state.notice = "Delivery was not confirmed. AMOS will not resend this message automatically."; persist(); return false }
     }
     func toggleMicrophone() async {
+        if awaitingWorkerChoice || workerReadback != nil { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?(); return }
         if microphoneActive { pauseMicrophone() }
         else if !connected { await connect(voice: true) }
-        else { do { try await enableMicrophone() } catch { self.error = "AMOS could not start on-device transcription." } }
+        else {
+            let expected = epoch
+            if let beforeInput, !(await beforeInput()) { return }
+            guard expected == epoch else { return }
+            do { try await enableMicrophone() } catch { self.error = "AMOS could not start on-device transcription." }
+        }
     }
     private func enableMicrophone() async throws {
         let currentEpoch = epoch
         if speaking || preparingVoice { stopReply() }
         audio.stop()
         try await audio.prepare()
-        guard epoch == currentEpoch, connected else { return }
+        guard epoch == currentEpoch, connected || workerReady != nil else { return }
         try audio.startCapture(); microphoneActive = true; voiceWanted = true; committedThrough = -1; turnParts = [:]
         endpoint = VoiceTurnEndpoint()
         #if DEBUG
@@ -257,6 +347,12 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         Task { try? await target?.send("voice.set", ["speak": .bool(enabled)]) }
     }
     func stopReply() {
+        if workerReadback != nil || awaitingWorkerChoice { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?(); return }
+        if privateMode {
+            privateTask?.cancel(); privateTask = nil
+            if let id = state.activeResponseID, let index = state.messages.firstIndex(where:{ $0.id == id }) { state.messages[index].status = "interrupted" }
+            state.activeResponseID = nil; state.sending = false; stopLocalAudio(); return
+        }
         guard speaking || preparingVoice || state.isBusy else { return }
         let id = state.activeResponseID ?? voiceResponseID
         if let id { ignoredResponses.insert(id) }
@@ -284,6 +380,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     func transcribed(_ span: TranscriptSpan) {
         guard microphoneActive, span.endMS > committedThrough, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if workerReadback != nil { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?(); return }
         if speaking {
             guard audio.echoCancelled || Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text) else { return }
             stopReply()
@@ -339,6 +436,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
         turnParts = [:]; partial = ""; endpoint = VoiceTurnEndpoint()
         if Addressing.isOnlyWakePhrase(text) { return }
+        if onWorkerChoice?(text) == true { return }
         let decision = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if state.approval != nil, nativeApprovalsAvailable {
             if ["yes", "approve", "yes approve"].contains(decision) { await decide(true); return }
@@ -366,6 +464,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             audio.updateSpeechOutput(text: text)
         }
         if event.live == true {
+            if event.type == "worker.decision_changed" { onDecisionChanged?(); return }
             if event.type == "response.interrupted", let generation = p["generation"]?.integer, generation >= state.highestGeneration {
                 state.highestGeneration = generation; stopLocalAudio()
             }
@@ -397,6 +496,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         if event.type == "display.present" || event.type == "display.clear" { presentation.receive(type: event.type, payload: p) }
+        if event.type == "worker.decision_changed" { onDecisionChanged?() }
+        if event.type == "response.done", managedContinuity { onHistoryChanged?() }
         if event.type.hasPrefix("work.") { onWorkChanged?() }
         if event.type == "response.done", let id = p["response_id"]?.string, speak,
            p["status"]?.string == "completed", !heardAudio.contains(id), !ignoredResponses.contains(id),
@@ -410,8 +511,10 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         persist()
     }
     private func persist() {
-        guard let session else { return }
-        do { try store.save(.init(host: api.baseURL.absoluteString, company: company, user: user, session: session, state: state, presentation: presentation)) }
+        guard let session, !privateMode else { return }
+        var savedState = state
+        if managedContinuity { savedState.messages = []; savedState.files = []; savedState.work = []; savedState.question = nil; savedState.approval = nil; savedState.notice = nil; savedState.activity = nil }
+        do { try store.save(.init(host: api.baseURL.absoluteString, company: storageCompany, user: user, session: session, state: savedState, presentation: managedContinuity ? nil : presentation,link:continuityLink)) }
         catch { state.notice = "AMOS could not save the conversation on this iPhone. Keep the app open until your reply finishes." }
     }
     private func waitForLiveVoice(id: String, text: String) {
@@ -462,6 +565,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 audio.endSpeechOutput(); speaking = false
             } catch {
                 guard !Task.isCancelled, currentEpoch == epoch, speak else { return }
+                if handleAuthorization(error) { return }
                 let utterance = SpeechPace.utterance(text, voice: selectedVoice)
                 beginSpeechOutput(id: id, source: selectedVoice.fallbackSource); localVoice.speak(utterance)
             }
@@ -471,30 +575,52 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         let bearer = try await token(false)
         guard epoch == expected, !Task.isCancelled else { throw CancellationError() }
         return try await api.conversationSpeech(sessionID: session.sessionID, responseID: response,
-            part: part, voice: voice, token: bearer)
+            part: part, voice: voice, token: bearer,account:continuityLink?.scope.account)
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let utteranceID = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
+            if let self, self.workerReadback.map(ObjectIdentifier.init) == utteranceID {
+                self.workerReadback = nil
+                let ready = self.workerReady
+                self.pauseMicrophone(); self.audio.endSpeechOutput(); self.speaking = false
+                do {
+                    try await Task.sleep(for:.milliseconds(350))
+                    guard self.workerReady != nil else { return }
+                    try await self.enableMicrophone()
+                    self.awaitingWorkerChoice = true; ready?()
+                    UIImpactFeedbackGenerator(style:.light).impactOccurred()
+                } catch { let cancelled = self.workerCancelled; self.cancelWorkerDecisionReadback(); cancelled?() }
+                return
+            }
             guard let self, !self.playback.isSpeaking, self.fallbackPlayer?.isPlaying != true else { return }
+            guard self.workerReady == nil else { return }
             self.audio.endSpeechOutput(); self.speaking = false
         }
     }
     private var shareDirectory: URL { URL.temporaryDirectory.appending(path: "AMOSConversationShares") }
     func attach(_ url: URL) async {
+        let currentEpoch = epoch
+        guard !privateMode else { error = "Private mode keeps this conversation on the device and does not upload files."; return }
+        if let beforeInput, !(await beforeInput()) { return }
+        guard epoch == currentEpoch else { return }
         guard !state.isBusy, !transferBusy else { return }
         if !connected { await connect() }
-        guard let session, connected else { return }
-        let currentEpoch = epoch; transferBusy = true
+        guard let session, connected, epoch == currentEpoch else { return }
+        transferBusy = true
         defer { if epoch == currentEpoch { transferBusy = false } }
         let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
             guard size <= 10 * 1024 * 1024 else { throw APIError(status: 0, code: "file_too_large") }
             let bytes = try Data(contentsOf: url)
-            let result = try await api.attachConversationFile(sessionID: session.sessionID, name: url.lastPathComponent, data: bytes, token: token(false))
+            let account = continuityLink?.scope.account
+            let bearer = try await token(false)
+            guard currentEpoch == epoch else { return }
+            let result = try await api.attachConversationFile(sessionID: session.sessionID, name: url.lastPathComponent, data: bytes, token: bearer,account:account)
             guard currentEpoch == epoch else { return }
             state.notice = (["Attached \(result.name)."] + (result.warnings ?? []) + (result.truncated == true ? ["Some file content was shortened."] : [])).joined(separator: " ")
-        } catch { if currentEpoch == epoch { self.error = "The file was not attached. Use a supported file up to 10 MB, and wait for the current reply to finish." } }
+        } catch { if currentEpoch == epoch, !handleAuthorization(error) { self.error = "The file was not attached. Use a supported file up to 10 MB, and wait for the current reply to finish." } }
     }
     func download(_ file: ConversationFile) async {
         guard let session, let path = file.downloadPath, UUID(uuidString: file.id) != nil,
@@ -502,14 +628,17 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         let currentEpoch = epoch; transferBusy = true
         defer { if epoch == currentEpoch { transferBusy = false } }
         do {
-            let (data, _) = try await api.protectedData(path: path, token: token(false))
+            let account = continuityLink?.scope.account
+            let bearer = try await token(false)
+            guard currentEpoch == epoch else { return }
+            let (data, _) = try await api.protectedData(path: path, token: bearer,account:account)
             guard epoch == currentEpoch else { return }
             try FileManager.default.createDirectory(at: shareDirectory, withIntermediateDirectories: true)
             let name = URL(fileURLWithPath: file.name).lastPathComponent
             let url = shareDirectory.appending(path: "\(UUID().uuidString)-\(name)")
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             shareURL = url
-        } catch { if epoch == currentEpoch { self.error = "AMOS could not download this file. Try again." } }
+        } catch { if epoch == currentEpoch, !handleAuthorization(error) { self.error = "AMOS could not download this file. Try again." } }
     }
     func decide(_ approve: Bool) async {
         guard !approvalBusy, let approval = state.approval, let approveDecision, nativeApprovalsAvailable else { return }
@@ -519,6 +648,70 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             try await approveDecision(approval, approve)
             guard currentEpoch == epoch else { return }
             try await connection?.send("approval.settled", ["approval_id": .string(approval.id)])
-        } catch { if currentEpoch == epoch { self.error = "The decision was not confirmed. You can review it again; cancelling Face ID does not approve anything." } }
+        } catch { if currentEpoch == epoch, !handleAuthorization(error) { self.error = "The decision was not confirmed. You can review it again; cancelling Face ID does not approve anything." } }
+    }
+    @discardableResult private func handleAuthorization(_ error: Error) -> Bool {
+        guard managedContinuity, let failure = error as? APIError, [401,403].contains(failure.status) else { return false }
+        onAuthorizationFailure?(); return true
+    }
+    func readWorkerDecision(_ text: String, ready: @escaping @MainActor () -> Void, cancelled: @escaping @MainActor () -> Void) async throws {
+        guard !state.isBusy, !transferBusy, !privateMode else { throw APIError(status:0,code:"decision_busy") }
+        stopReply(); cancelWorkerDecisionReadback()
+        workerReady = ready; workerCancelled = cancelled
+        do {
+            try await enableMicrophone()
+            guard workerReady != nil, microphoneActive else { throw CancellationError() }
+            let utterance = SpeechPace.utterance(text,voice:CompanionVoice.selected())
+            workerReadback = utterance; speechSource = "iPhone voice · decision review"; speaking = true
+            audio.beginSpeechOutput(text:text); localVoice.speak(utterance)
+        } catch { cancelWorkerDecisionReadback(); throw error }
+    }
+    func cancelWorkerDecisionReadback() {
+        guard workerReady != nil || workerReadback != nil || awaitingWorkerChoice else { return }
+        workerReady = nil; workerCancelled = nil; workerReadback = nil; awaitingWorkerChoice = false
+        localVoice.stopSpeaking(at:.immediate); audio.endSpeechOutput(); speaking = false; pauseMicrophone()
+    }
+    func announceWorkerStatus(_ text: String) {
+        guard !state.isBusy, !speaking, workerReady == nil, !privateMode else { return }
+        do {
+            try audio.startPlaybackOnlyIfNeeded(microphoneActive:microphoneActive)
+            audio.beginSpeechOutput(text:text); speaking = true; speechSource = "iPhone voice · worker status"
+            localVoice.speak(SpeechPace.utterance(text,voice:CompanionVoice.selected()))
+        } catch { /* The authoritative status remains visible even if local audio is unavailable. */ }
+    }
+    private func sendPrivate(_ text: String) -> Bool {
+        guard privateEngine.available else {
+            error = "Private mode needs Apple Intelligence and its on-device model. Nothing was sent to AMOS."; return false
+        }
+        guard !state.isBusy else { return false }
+        stopLocalAudio(); connected = true
+        state.submitted(text); state.sending = false
+        let id = UUID().uuidString; state.activeResponseID = id
+        state.messages.append(.init(id:id,role:"assistant",text:"",status:"streaming"))
+        let expected = epoch
+        privateTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.privateEngine.respond(text,partial: { [weak self] (snapshot: String) in
+                    guard let self, self.epoch == expected, let index = self.state.messages.firstIndex(where: { $0.id == id }) else { return }
+                    self.state.messages[index].text = snapshot
+                })
+                guard epoch == expected, !Task.isCancelled else { return }
+                if let index = state.messages.firstIndex(where: { $0.id == id }) {
+                    state.messages[index].status = "completed"
+                    if speak, !state.messages[index].text.isEmpty {
+                        try audio.startPlaybackOnlyIfNeeded(microphoneActive:microphoneActive)
+                        let reply = state.messages[index].text
+                        audio.beginSpeechOutput(text:reply); speaking = true; speechSource = "iPhone voice · private"
+                        localVoice.speak(SpeechPace.utterance(reply,voice:CompanionVoice.selected()))
+                    }
+                }
+            } catch {
+                guard epoch == expected, !Task.isCancelled else { return }
+                self.error = "The on-device response stopped. Clear the private conversation and try again. Nothing was uploaded."
+            }
+            if epoch == expected { state.activeResponseID = nil; state.sending = false; privateTask = nil }
+        }
+        return true
     }
 }

@@ -73,7 +73,7 @@ struct ConversationState: Codable {
         guard event.schemaVersion == 1, event.sessionID == sessionID else { return false }
         if event.live == true {
             guard event.seq == nil else { return false }
-            return ["response.audio", "response.audio.done", "response.interrupted"].contains(event.type)
+            return ["response.audio", "response.audio.done", "response.interrupted", "worker.decision_changed"].contains(event.type)
         }
         guard let seq = event.seq, seq == lastServerSeq + 1 else { return false }
         // Cursor is committed with the reduced state, including unknown future events.

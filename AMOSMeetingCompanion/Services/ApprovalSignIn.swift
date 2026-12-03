@@ -31,9 +31,9 @@ enum ApprovalKey {
         UserDefaults.standard.set(id, forKey: "approval-key-id"); UserDefaults.standard.set(publicKey, forKey: "approval-public-key")
         return .init(id: id, publicKey: publicKey)
     }
-    static func sign(_ message: String, keyID: String) async throws -> String {
+    static func sign(_ message: String, keyID: String, reason: String = "Confirm this AMOS decision") async throws -> String {
         try await Task.detached {
-            let context = LAContext(); context.localizedReason = "Confirm this AMOS decision"
+            let context = LAContext(); context.localizedReason = reason
             let query: [String: Any] = [kSecClass as String:kSecClassGenericPassword,
                 kSecAttrService as String:service, kSecAttrAccount as String:keyID,
                 kSecReturnData as String:true, kSecUseAuthenticationContext as String:context]
@@ -75,6 +75,17 @@ struct ApprovalChallenge: Decodable {
     }
 }
 extension PlatformClient {
+    /// Companion's server requires the role's full consent grant. A continuity-only grant breaks hosted chat.
+    func oauthConsentScopes() async throws -> String {
+        var request = URLRequest(url:baseURL.appending(path:".well-known/oauth-authorization-server"),cachePolicy:.reloadIgnoringLocalAndRemoteCacheData,timeoutInterval:30)
+        request.setValue("application/json",forHTTPHeaderField:"Accept")
+        let (data,response) = try await transport.data(for:request,delegate:PlatformRedirectGuard(origin:baseURL))
+        struct Metadata: Decodable { let scopes_supported: [String] }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 65536 else { throw APIError(status:0,code:"oauth_metadata") }
+        let scopes = try JSONDecoder().decode(Metadata.self,from:data).scopes_supported
+        guard !scopes.isEmpty, scopes.count <= 256, scopes.allSatisfy({ $0.range(of:"^[a-z_]+:[a-z_]+$",options:.regularExpression) != nil }) else { throw APIError(status:0,code:"oauth_metadata") }
+        return Array(Set(scopes)).sorted().joined(separator:" ")
+    }
     func oauthForm(_ fields: [String: String]) async throws -> OAuthTokens {
         var parts = URLComponents(); parts.queryItems = fields.map { .init(name: $0.key, value: $0.value) }
         var request = URLRequest(url: baseURL.appending(path: "oauth/token"), timeoutInterval: 30)
@@ -121,10 +132,11 @@ extension PlatformClient {
         let result = random.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard result == errSecSuccess else { throw APIError(status: 0, code: "oauth_random") }
         let verifier = base64URL(random), state = UUID().uuidString
+        let scopes = try await api.oauthConsentScopes()
         var url = URLComponents(url: api.baseURL.appending(path: "oauth/authorize"), resolvingAgainstBaseURL: false)!
         url.queryItems = ["response_type":"code","client_id":clientID,"redirect_uri":"amos-companion://oauth",
             "code_challenge":base64URL(Data(SHA256.hash(data: Data(verifier.utf8)))),"code_challenge_method":"S256",
-            "state":state,"desktop_approval_key_id":installation.id,"desktop_approval_public_key":installation.publicKey].map { .init(name: $0.key, value: $0.value) }
+            "state":state,"scope":scopes, "desktop_approval_key_id":installation.id,"desktop_approval_public_key":installation.publicKey].map { .init(name: $0.key, value: $0.value) }
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
             let browser = ASWebAuthenticationSession(url: url.url!, callbackURLScheme: "amos-companion") { url, error in
                 if let error { continuation.resume(throwing: error) }
