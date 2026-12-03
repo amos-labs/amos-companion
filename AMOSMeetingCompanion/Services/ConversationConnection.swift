@@ -6,6 +6,8 @@ final class ConversationConnection {
     var onEvent: ((ConversationEvent) -> Void)?
     var onConnection: ((Bool) -> Void)?
     var onFailure: ((String) -> Void)?
+    var onAuthorizationFailure: (() -> Void)?
+    var pinned = false
     var cursor: () -> Int = { 0 }
     var speak: () -> Bool = { true }
     var voice: () -> CompanionVoice? = { nil }
@@ -77,6 +79,7 @@ final class ConversationConnection {
                 #endif
                 connected = false; onConnection?(false); heartbeat?.cancel(); socket?.close(); socket = nil
                 attempts += 1
+                if pinned && [401,403].contains(status) { onAuthorizationFailure?(); return }
                 if status == 401 { refresh = true }
                 if status == 403 || status == 404 || attempts >= 8 {
                     onFailure?(status == 404 ? "This conversation is no longer available. Start a new conversation." : "The conversation could not reconnect. Try again.")
@@ -89,5 +92,16 @@ final class ConversationConnection {
     func reconnect() { socket?.close() }
     func close() {
         closed = true; connected = false; runner?.cancel(); heartbeat?.cancel(); socket?.close(); socket = nil
+    }
+    func interruptAndClose(_ responseID: String?) {
+        let deadline = Task { [weak self] in
+            try? await Task.sleep(for:.seconds(2)); guard !Task.isCancelled else { return }; self?.close()
+        }
+        Task { [self] in
+            var payload: [String:JSONValue] = [:]
+            if let responseID { payload["response_id"] = .string(responseID) }
+            try? await send("playback.interrupted",payload)
+            deadline.cancel(); close()
+        }
     }
 }

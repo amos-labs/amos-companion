@@ -174,6 +174,22 @@ struct AccountView: View {
                     Text("Choose the current company during browser consent. Face ID or your passcode protects the approval key.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("Shared conversations & workers") {
+                    Toggle("Continue desktop conversations",isOn:Binding(get:{ model.decisionInboxEnabled },set:{ model.setDecisionInbox($0) }))
+                    Text("Keep company or linked personal history across your devices, and review workstation requests here. This account’s shared history is checked before it appears.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if model.decisionInboxEnabled {
+                        if let notice = model.decisionNotice { Text(notice).font(.footnote) }
+                        if model.workerDecisionsModel.handsFree {
+                            Button("Disable hands-free worker decisions",role:.destructive) { model.workerDecisionsModel.disable() }
+                        } else {
+                            Button("Enable hands-free worker decisions") { Task { await model.workerDecisionsModel.enable() } }
+                                .disabled(!model.continuity.ready || model.workerDecisionsModel.busy)
+                        }
+                        Text("Face ID or your passcode confirms setup. Then a deliberate spoken answer can approve only the isolated database checks read back to you. Setup lasts seven days; other decisions keep their existing protection.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section("Privacy") {
                     Label("Room audio stays on this iPhone", systemImage: "mic.badge.xmark")
                     Text("The app sends transcription text to your selected company. Pause releases the microphone. Meetings do not restart automatically after relaunch.")

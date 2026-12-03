@@ -14,14 +14,28 @@ struct ContentView: View {
             }
         }
         .safeAreaInset(edge: .top) {
-            if model.screen == .room, model.decisionInboxEnabled, model.workerDecisions.contains(where: { $0.inProgress }) {
+            if model.screen == .room, model.decisionInboxEnabled, model.workerDecisions.contains(where: { $0.inProgress }) || model.continuity.jobs.contains(where: { $0.active }) {
                 Button { showingDecisions = true } label: {
                     Label(model.workerDecisions.contains(where: { $0.needsReview }) ? "Worker needs a decision" : "Worker check in progress", systemImage: "list.bullet.clipboard")
                 }.buttonStyle(.borderedProminent)
             }
         }
         .sheet(isPresented: $showingDecisions) {
-            NavigationStack { List { WorkerDecisionSection(model: model) }.navigationTitle("Worker decisions") }
+            NavigationStack { List { WorkerDecisionSection(model: model); WorkerReportSection(model:model) }.navigationTitle("Worker activity") }
+        }
+        .onChange(of:model.continuity.scope?.key) { _,_ in showingDecisions = false }
+        .onOpenURL { url in
+            if url.scheme == "amos-companion", url.host == "workers" {
+                model.destination = .coding; model.continuity.foreground()
+            }
+        }
+        .onChange(of:phase) { _,next in
+            if next == .active { model.continuity.foreground() }
+            else if next == .background { model.continuity.suspend(); showingDecisions = false }
+            else { model.workerDecisionsModel.cancelReviewOnly(); model.conversation.handleInterruption() }
+        }
+        .overlay {
+            if phase != .active, model.continuity.enabled { Color.black.ignoresSafeArea().overlay(Text("AMOS").foregroundStyle(.white)) }
         }
         .task(id: "\(phase == .active)-\(model.screen == .room)-\(model.decisionInboxEnabled)-\(model.decisionRevision)") {
             guard phase == .active, model.screen == .room, model.decisionInboxEnabled else { return }

@@ -31,8 +31,8 @@ private func codingProviderLabel(_ provider: String) -> String {
     }
 }
 
-struct WorkerDecision: Decodable, Identifiable, Sendable {
-    struct Spec: Decodable, Sendable {
+struct WorkerDecision: Decodable, Identifiable, Sendable, Equatable {
+    struct Spec: Decodable, Sendable, Equatable {
         let action_id: UUID
         let conversation_id: UUID
         let job_id: String
@@ -41,12 +41,16 @@ struct WorkerDecision: Decodable, Identifiable, Sendable {
         let checks: [String]
         let action: String
         let expires_at: TimeInterval
+        var binding: String? = nil
+        var device_id: UUID? = nil
+        var version: Int? = nil
     }
     let spec: Spec
     let status: String
     var id: UUID { spec.action_id }
     var needsReview: Bool { status == "pending" && spec.expires_at > Date.now.timeIntervalSince1970 }
     var inProgress: Bool { needsReview || ["approved", "worker_received", "action_applied"].contains(status) }
+    var statusLabel: String { WorkerDecisionStatus.label(needsReview || status != "pending" ? status : "expired") }
 }
 
 struct WorkerAccount: Equatable, Sendable {

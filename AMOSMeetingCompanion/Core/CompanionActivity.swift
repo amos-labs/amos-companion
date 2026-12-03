@@ -8,8 +8,19 @@ struct CompanionActivityAttributes: ActivityAttributes, Sendable {
         var approvalID: String?
         var scopeVersion: Int?
         var sentence: String?
+        var safeWord: String {
+            ["Start","Preparing","Listening","Hearing you","Thinking","Speaking","Paused","Reconnecting","Blocked","Done"].contains(word) ? word : "AMOS"
+        }
     }
     let company: String
+}
+
+/// Matches the platform's push-to-start attributes-type. No company, job, command or transcript fields.
+struct CompanionOutcomeAttributes: ActivityAttributes, Sendable {
+    struct ContentState: Codable, Hashable, Sendable {
+        let word: String
+        var safeWord: String { ["Blocked","Done"].contains(word) ? word : "AMOS" }
+    }
 }
 
 struct PauseMeetingIntent: LiveActivityIntent {
@@ -88,10 +99,10 @@ final class MeetingLiveActivity {
     func update(company: String, state: SessionState) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let content = CompanionActivityAttributes.ContentState(word: state.word,
-            approvalID: state.approval?.id, scopeVersion: state.approval?.scopeVersion, sentence: state.approval?.sentence)
+            approvalID: nil, scopeVersion: nil, sentence: nil)
         guard content != last else { return }; last = content
         if activity == nil {
-            activity = try? Activity.request(attributes: CompanionActivityAttributes(company: company),
+            activity = try? Activity.request(attributes: CompanionActivityAttributes(company: ""),
                 content: ActivityContent(state: content, staleDate: nil), pushType: nil)
         } else if let activity {
             Task { await activity.update(ActivityContent(state: content, staleDate: nil)) }
