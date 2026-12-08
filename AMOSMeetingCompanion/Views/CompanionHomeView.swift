@@ -131,8 +131,8 @@ struct WorkItemView: View {
 
 struct AccountView: View {
     @Bindable var model: CompanionModel
-    @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.british.rawValue
-    @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.standard.rawValue
+    @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.amos.rawValue
+    @AppStorage(SpeechPace.storageKey) private var speechPace: Double?
     var body: some View {
         NavigationStack {
             List {
@@ -161,13 +161,13 @@ struct AccountView: View {
                     }
                     Text("Used for new requests in Meeting and Conversation.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Picker("Speaking speed", selection: $speechPace) {
-                        ForEach(SpeechPace.allCases) { pace in
-                            Text(pace.label).tag(pace.rawValue)
-                        }
-                    }
-                    Text("George and Bella have their own brisk pace. Natural · 1× plays it as generated; Brisk and Fast add more speed. Applies to the next reply.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    let rate = SpeechPace.selected(voice: CompanionVoice(rawValue: companionVoice)).rawValue
+                    LabeledContent("Speaking speed", value: String(format: "%.2f×", rate))
+                    Slider(value: Binding(get: { speechPace.flatMap(SpeechPace.init(rawValue:))?.rawValue ?? rate },
+                                          set: { speechPace = $0 }), in: SpeechPace.range, step: 0.05)
+                        .accessibilityLabel("Speaking speed")
+                        .accessibilityValue("\(Int((rate * 100).rounded())) percent")
+                    Button("Use voice default") { speechPace = nil }.disabled(speechPace == nil)
                 }
                 Section("Secure decisions") {
                     Button("Enable or reconnect secure approvals") { model.signInWithBrowser() }.disabled(model.busy)
@@ -197,9 +197,6 @@ struct AccountView: View {
                 }
                 Section { Button("Sign out", role: .destructive) { model.signOut() } }
             }.navigationTitle("Account")
-                .onAppear {
-                    speechPace = SpeechPace.selected().rawValue
-                }
         }
     }
 }
