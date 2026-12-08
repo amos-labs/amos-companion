@@ -131,7 +131,7 @@ struct WorkItemView: View {
 
 struct AccountView: View {
     @Bindable var model: CompanionModel
-    @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.british.rawValue
+    @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.amos.rawValue
     @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.standard.rawValue
     var body: some View {
         NavigationStack {
