@@ -38,9 +38,13 @@ final class CompanionConnectionTests: XCTestCase {
         connection.record("turn.commit", ["text": .string("First question")])
         voice = .american
         connection.record("turn.commit", ["text": .string("Second question")])
+        for selected in [CompanionVoice.amos, .ames, .ryan] {
+            voice = selected
+            connection.record("turn.commit", ["text": .string("Next question")])
+        }
         let data = try Data(contentsOf: directory.appending(path: "\(id).json"))
         let ledger = try JSONDecoder().decode(EventLedger.self, from: data)
-        XCTAssertEqual(ledger.pending.map { $0.payload["voice"] }, [.string("bm_george"), .string("af_bella")])
+        XCTAssertEqual(ledger.pending.map { $0.payload["voice"] }, [.string("bm_george"), .string("af_bella"), .string("Amos"), .string("Ames"), .string("Ryan")])
         await connection.close(reason: "user")
     }
     private func identity() throws -> LoginResponse {

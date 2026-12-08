@@ -11,6 +11,28 @@ import XCTest
     func close() { let waiting = reader; reader = nil; waiting?.resume(throwing: APIError(status: 0, code: "closed")) }
 }
 final class ConversationConnectionTests: XCTestCase {
+    @MainActor func testNewVoicesReachEveryLiveRequest() async throws {
+        let socket = ConversationTestSocket()
+        let ready = expectation(description: "Connected")
+        let client = ConversationConnection(token: { _ in "fixture" }, factory: { _ in socket })
+        var voice = CompanionVoice.amos
+        client.voice = { voice }
+        client.onConnection = { if $0 { ready.fulfill() } }
+        defer { client.close() }
+        client.open()
+        await fulfillment(of: [ready], timeout: 2)
+        guard case .object(let resume) = socket.sent.first?["payload"] else { return XCTFail("Missing resume") }
+        XCTAssertEqual(resume["voice"], .string("Amos"))
+        for (selected, wireID) in [(CompanionVoice.ames, "Ames"), (.ryan, "Ryan"), (.amos, "Amos")] {
+            voice = selected
+            for type in ["voice.set", "message.send", "turn.commit"] {
+                try await client.send(type, ["text": .string("Fixture request")])
+                guard case .object(let payload) = socket.sent.last?["payload"] else { return XCTFail("Missing payload") }
+                XCTAssertEqual(payload["voice"], .string(wireID))
+            }
+        }
+    }
+
     @MainActor func testReconnectSendsCursorButNeverReplaysMessage() async throws {
         let first = ConversationTestSocket(), second = ConversationTestSocket()
         var opens = 0

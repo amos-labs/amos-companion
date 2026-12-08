@@ -1,3 +1,21 @@
+# Original voices — build 24
+
+The backend added **Amos** and **Ames**, original synthetic reference voices, and exposed **Ryan** as an explicit choice. [Platform PR #1364](https://github.com/amos-labs/amos-managed-platform/pull/1364) implements their renderers and rejects a private speech cell that returns the wrong original-voice identity. [Companion PR #6](https://github.com/amos-labs/amos-companion/pull/6) already merged the five-choice picker; build 24 packages it with request-contract regression coverage. George and Bella keep their existing IDs and renderers.
+
+Choose a voice in **Account → Voice**. It applies to new requests in both Meeting and Conversation. Existing George/Bella preferences are retained on upgrade; new installs use Amos. The speed slider ranges from 0.75× to 1.5×. **Use voice default** removes the saved speed override: Amos uses 1.15×, and Ames, Ryan, Bella and George use 1×. Playback preserves pitch. The output status distinguishes the requested AMOS voice from an iPhone voice fallback; the fallback is not the original voice.
+
+## Backend readiness
+
+The latest verified production platform deployment includes PR #1364 (successful ECS deployment in [run 48074369450](https://github.com/amos-labs/amos-managed-platform/actions/runs/48074369450)). The private speech cell has a separate activation procedure in [its original-voices README](https://github.com/amos-labs/amos-managed-platform/blob/6834ac55af217a5b80f7f497bd4eb6d84d7e73a9/deploy/kokoro/original-voices/README.md). Platform deployment alone does not prove the private cell's selected voice, naturalness, pronunciation or latency. No private-cell rollout or server configuration change is part of this app update.
+
+Before distributing build 24, confirm both originals through the existing authenticated production session: select Amos, ask a short question and a longer multi-sentence question, then repeat with Ames. Check the Speaking source says AMOS voice and names the selection. Confirm intelligibility, completion, pace, echo rejection, immediate follow-up acknowledgment and interruption; then smoke-test the three retained voices. Simulator tests cover request routing and playback behavior, not perceived voice quality. Do not treat an iPhone fallback as a successful original-voice check.
+
+All 129 tests passed locally on the iOS 26.5 simulator with Xcode 27.2. This covers the full existing echo, recognition, audio-delivery and continuity suite, plus five-voice HTTP/live/outbox contracts and upgrade preference retention. Build 24 is prepared separately from TestFlight build 23. Signing, upload and physical listening evidence are recorded in the release artifacts rather than committed binaries. No upload is claimed by this document.
+
+# Historical voice release notes
+
+The following sections preserve the evidence and rollout state at the time each earlier build was prepared.
+
 # Build21: confirmed Apex voices (prepared, not live)
 
 Account now offers George · British and Bella · American, matching the two
