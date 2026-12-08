@@ -1,22 +1,21 @@
 import AVFoundation
 
-enum SpeechPace: Double, CaseIterable, Identifiable {
-    case standard = 1.0
-    case brisk = 1.15
-    case fast = 1.5
+struct SpeechPace: Equatable {
+    let rawValue: Double
+    static let range = 0.75...1.5
+    static let standard = SpeechPace(1)
+    static let brisk = SpeechPace(1.15)
+    static let fast = SpeechPace(1.5)
+    private init(_ value: Double) { rawValue = value }
+    init?(rawValue: Double) {
+        guard Self.range.contains(rawValue) else { return nil }
+        self.rawValue = rawValue
+    }
 
     static let storageKey = "amos.speechPace"
     static func selected(in defaults: UserDefaults = .standard, voice: CompanionVoice? = nil) -> SpeechPace {
         if let saved = SpeechPace(rawValue: defaults.double(forKey: storageKey)) { return saved }
         return (voice ?? CompanionVoice.selected(in: defaults)) == .amos ? .brisk : .standard
-    }
-    var id: Double { rawValue }
-    var label: String {
-        switch self {
-        case .standard: "Natural · 1×"
-        case .brisk: "Brisk · 1.15×"
-        case .fast: "Fast · 1.5×"
-        }
     }
     var playbackRate: Float { Float(rawValue) }
 
@@ -24,11 +23,9 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: voice.language)
         // Apple's synthesis rate is not a linear duration multiplier.
-        switch selected(voice: voice) {
-        case .standard: utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        case .brisk: utterance.rate = 0.55
-        case .fast: utterance.rate = 0.65
-        }
+        let pace = selected(voice: voice).playbackRate
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
+                             max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * pace))
         return utterance
     }
 }
