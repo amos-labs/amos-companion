@@ -132,7 +132,7 @@ struct WorkItemView: View {
 struct AccountView: View {
     @Bindable var model: CompanionModel
     @AppStorage(CompanionVoice.storageKey) private var companionVoice = CompanionVoice.amos.rawValue
-    @AppStorage(SpeechPace.storageKey) private var speechPace = SpeechPace.standard.rawValue
+    @AppStorage(SpeechPace.storageKey) private var speechPace: Double?
     var body: some View {
         NavigationStack {
             List {
@@ -162,11 +162,12 @@ struct AccountView: View {
                     Text("Used for new requests in Meeting and Conversation.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Picker("Speaking speed", selection: $speechPace) {
+                        Text("Voice default").tag(nil as Double?)
                         ForEach(SpeechPace.allCases) { pace in
-                            Text(pace.label).tag(pace.rawValue)
+                            Text(pace.label).tag(Optional(pace.rawValue))
                         }
                     }
-                    Text("George and Bella have their own brisk pace. Natural · 1× plays it as generated; Brisk and Fast add more speed. Applies to the next reply.")
+                    Text("Amos defaults to 1.15× in conversation. The other voices use their original pace.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Secure decisions") {
@@ -197,9 +198,6 @@ struct AccountView: View {
                 }
                 Section { Button("Sign out", role: .destructive) { model.signOut() } }
             }.navigationTitle("Account")
-                .onAppear {
-                    speechPace = SpeechPace.selected().rawValue
-                }
         }
     }
 }

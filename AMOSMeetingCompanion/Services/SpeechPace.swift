@@ -6,17 +6,9 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
     case fast = 1.5
 
     static let storageKey = "amos.speechPace"
-    static let nativeProfileKey = "amos.nativeSpeechPaceMigrated"
-    static func selected(in defaults: UserDefaults = .standard) -> SpeechPace {
-        if !defaults.bool(forKey: nativeProfileKey) {
-            // Older builds supplied Brisk automatically. The native voice now
-            // controls its own pace; retain the explicit Fast option and let
-            // users select additional acceleration again after this migration.
-            let previous = SpeechPace(rawValue: defaults.double(forKey: storageKey))
-            if previous != .fast { defaults.set(SpeechPace.standard.rawValue, forKey: storageKey) }
-            defaults.set(true, forKey: nativeProfileKey)
-        }
-        return SpeechPace(rawValue: defaults.double(forKey: storageKey)) ?? .standard
+    static func selected(in defaults: UserDefaults = .standard, voice: CompanionVoice? = nil) -> SpeechPace {
+        if let saved = SpeechPace(rawValue: defaults.double(forKey: storageKey)) { return saved }
+        return (voice ?? CompanionVoice.selected(in: defaults)) == .amos ? .brisk : .standard
     }
     var id: Double { rawValue }
     var label: String {
@@ -32,7 +24,7 @@ enum SpeechPace: Double, CaseIterable, Identifiable {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: voice.language)
         // Apple's synthesis rate is not a linear duration multiplier.
-        switch selected() {
+        switch selected(voice: voice) {
         case .standard: utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         case .brisk: utterance.rate = 0.55
         case .fast: utterance.rate = 0.65
