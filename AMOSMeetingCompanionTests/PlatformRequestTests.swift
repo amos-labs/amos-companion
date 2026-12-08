@@ -284,3 +284,38 @@ extension PlatformRequestTests {
         XCTAssertNil(StubRegistry.shared.request(host: "unsafe-path.test.invalid"))
     }
 }
+
+
+extension PlatformRequestTests {
+    func testAllFiveVoicesReachMeetingConversationAndStoredSpeech() async throws {
+        for (voice, wireID) in [(CompanionVoice.amos, "Amos"), (.ames, "Ames"), (.ryan, "Ryan"),
+                                (.american, "af_bella"), (.british, "bm_george")] {
+            let host = "voice-\(UUID().uuidString.lowercased()).test.invalid"
+            let id = UUID().uuidString
+            let fixture: [String: Any] = ["session_id": id, "mode": "conversation", "expires_in": 3600,
+                "websocket_path": "/api/v1/companion/sessions/\(id)/events", "voice": true]
+            StubRegistry.shared.set(host: host, status: 201, data: try JSONSerialization.data(withJSONObject: fixture))
+            let api = client(host)
+            var meeting = PlatformClient.SessionRequest(deviceModel: "iPhone", osVersion: "26.5", echoCancel: true,
+                speechAsset: "installed", bouncer: "unavailable", appVersion: "0.4.0 (24)")
+            meeting.voice = voice.rawValue
+            _ = try await api.createSession(meeting, accessToken: "fixture")
+            let meetingRequest = try XCTUnwrap(StubRegistry.shared.request(host: host))
+            let meetingBody = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(meetingRequest.httpBody)) as? [String: Any])
+            XCTAssertEqual(meetingBody["voice"] as? String, wireID)
+
+            _ = try await api.conversationSession(token: "fixture", voice: voice)
+            let create = try XCTUnwrap(StubRegistry.shared.request(host: host))
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(create.httpBody))
+            XCTAssertEqual(body, ["mode": "conversation", "voice": wireID])
+
+            StubRegistry.shared.set(host: host, status: 200, data: Data([1, 0, 2, 0]))
+            _ = try await api.conversationSpeech(sessionID: id, responseID: UUID().uuidString, part: 0, voice: voice, token: "fixture")
+            let speech = try XCTUnwrap(StubRegistry.shared.request(host: host))
+            let query = URLComponents(url: try XCTUnwrap(speech.url), resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first(where: { $0.name == "voice" })?.value, wireID)
+            XCTAssertEqual(speech.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            XCTAssertEqual(speech.timeoutInterval, 90)
+        }
+    }
+}
