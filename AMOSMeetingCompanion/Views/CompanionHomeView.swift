@@ -176,9 +176,13 @@ struct AccountView: View {
                 }
                 Section("Shared conversations & workers") {
                     Toggle("Continue desktop conversations",isOn:Binding(get:{ model.decisionInboxEnabled },set:{ model.setDecisionInbox($0) }))
-                    Text("Keep company or linked personal history across your devices, and review workstation requests here. This account’s shared history is checked before it appears.")
+                    Text("Keep Work, Home and Coding history across your devices, and review workstation requests here. Home is personal history linked to this company. Private stays on this iPhone.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if model.decisionInboxEnabled {
+                        Toggle("Recall across Home, Work and Coding",isOn:Binding(get:{ model.continuity.sharedContext },set:{ model.continuity.setSharedContext($0) }))
+                            .disabled(model.continuity.unavailable)
+                        Text("Off by default. When enabled, AMOS may use your other conversations within this same company when answering. Private conversations are never included. Changing this setting stops the current conversation; listening stays paused until you resume it.")
+                            .font(.footnote).foregroundStyle(.secondary)
                         if let notice = model.decisionNotice { Text(notice).font(.footnote) }
                         if model.workerDecisionsModel.handsFree {
                             Button("Disable hands-free worker decisions",role:.destructive) { model.workerDecisionsModel.disable() }

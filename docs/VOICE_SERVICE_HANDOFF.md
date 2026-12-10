@@ -1,3 +1,9 @@
+# Build 26 integration
+
+Build 26 retains the five voices below and includes the speech startup/finalization fixes merged in [PR #8](https://github.com/amos-labs/amos-companion/pull/8). Switching from playback-only audio to microphone capture stops the old engine before reconfiguring the audio session. Confirmed transcript spans advance finalization; a bounded timeout sends the latest recognized words, while genuine input failures preserve the draft for an explicit Send. Echo filtering, follow-up feedback, output source labels and pitch-preserving speed controls remain in place.
+
+The new optional Home/Work/Coding context integration changes the hosted assistant context, not the voice renderer or the selected voice. See [the backend integration notes](BACKEND_INTEGRATION_2026-12.md). No server configuration or private voice-cell rollout is part of this app work. Build 24 is available on TestFlight; build 26 is a separate review candidate.
+
 # Original voices — build 24
 
 The backend added **Amos** and **Ames**, original synthetic reference voices, and exposed **Ryan** as an explicit choice. [Platform PR #1364](https://github.com/amos-labs/amos-managed-platform/pull/1364) implements their renderers and rejects a private speech cell that returns the wrong original-voice identity. [Companion PR #6](https://github.com/amos-labs/amos-companion/pull/6) already merged the five-choice picker; build 24 packages it with request-contract regression coverage. George and Bella keep their existing IDs and renderers.
@@ -10,7 +16,7 @@ The latest verified production platform deployment includes PR #1364 (successful
 
 Before distributing build 24, confirm both originals through the existing authenticated production session: select Amos, ask a short question and a longer multi-sentence question, then repeat with Ames. Check the Speaking source says AMOS voice and names the selection. Confirm intelligibility, completion, pace, echo rejection, immediate follow-up acknowledgment and interruption; then smoke-test the three retained voices. Simulator tests cover request routing and playback behavior, not perceived voice quality. Do not treat an iPhone fallback as a successful original-voice check.
 
-All 129 tests passed locally on the iOS 26.5 simulator with Xcode 27.2. This covers the full existing echo, recognition, audio-delivery and continuity suite, plus five-voice HTTP/live/outbox contracts and upgrade preference retention. Build 24 is prepared separately from TestFlight build 23. Signing, upload and physical listening evidence are recorded in the release artifacts rather than committed binaries. No upload is claimed by this document.
+All 129 tests passed locally on the iOS 26.5 simulator with Xcode 27.2. This covers the full existing echo, recognition, audio-delivery and continuity suite, plus five-voice HTTP/live/outbox contracts and upgrade preference retention. Build 24 was signed and uploaded after PR #7 merged; Apple confirmed TestFlight availability on December 8. Signing and upload evidence remain in release artifacts rather than committed binaries. Physical listening acceptance remains separate.
 
 # Historical voice release notes
 

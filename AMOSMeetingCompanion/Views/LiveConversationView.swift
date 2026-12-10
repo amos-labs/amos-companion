@@ -23,7 +23,7 @@ struct LiveConversationView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack {
-                    Button(parent.continuity.personal ? "Personal — linked to " + parent.selectedCompany : parent.continuity.stream == .private && parent.continuity.enabled ? "Private · on this iPhone" : parent.selectedCompany) { parent.destination = .account }.font(.subheadline)
+                    Button(parent.continuity.enabled && parent.continuity.stream == .coding ? "Coding — linked to " + parent.selectedCompany : parent.continuity.personal ? "Home — linked to " + parent.selectedCompany : parent.continuity.stream == .private && parent.continuity.enabled ? "Private · on this iPhone" : parent.selectedCompany) { parent.destination = .account }.font(.subheadline)
                     Spacer()
                     Menu {
                         if shared {
@@ -37,8 +37,11 @@ struct LiveConversationView: View {
                 if parent.continuity.enabled {
                     HStack {
                         Picker("Conversation scope", selection:Binding(get:{ parent.continuity.stream },set:{ parent.continuity.select(stream:$0) })) {
-                            Text("Company").tag(ContinuityStream.company)
-                            Text("Personal").tag(ContinuityStream.personal)
+                            Text("Work").tag(ContinuityStream.company)
+                            Text("Home").tag(ContinuityStream.personal)
+                            if parent.continuity.identity?.coding_conversation_id != nil {
+                                Text("Coding").tag(ContinuityStream.coding)
+                            }
                             Text("Private · on device").tag(ContinuityStream.private)
                         }.pickerStyle(.menu).accessibilityIdentifier("continuityScope")
                         Spacer()
@@ -49,6 +52,10 @@ struct LiveConversationView: View {
                             }.pickerStyle(.menu).disabled(model.state.isBusy).accessibilityIdentifier("continuityModel")
                         }
                     }.padding(.horizontal,16)
+                    if shared && parent.continuity.sharedContext {
+                        Text("AMOS can recall your Home, Work and Coding conversations for this company.")
+                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal,20)
+                    }
                     if model.privateMode {
                         Text(model.privateAvailable ? "Private stays on this iPhone. Company history and workers are not included." : "Private needs Apple Intelligence and its on-device model. Nothing will be uploaded.")
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal,20)

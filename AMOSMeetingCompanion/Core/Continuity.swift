@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-enum ContinuityStream: String, CaseIterable, Identifiable, Sendable { case company, personal, `private`; var id: String { rawValue } }
+enum ContinuityStream: String, CaseIterable, Identifiable, Sendable { case company, personal, coding, `private`; var id: String { rawValue } }
 enum ContinuityModelChoice: String, Codable, CaseIterable, Identifiable, Sendable { case included, frontier; var id: String { rawValue } }
 
 struct ContinuityScope: Codable, Hashable, Sendable {
@@ -20,11 +20,13 @@ struct ContinuityIdentity: Decodable, Sendable {
     let user_id: UUID
     let company_conversation_id: UUID
     let personal_conversation_id: UUID
+    let coding_conversation_id: UUID?
     let approval_installation_id: UUID?
     func validate(_ account: WorkerAccount) throws {
         guard tenant_id == UUID(uuidString: account.tenant), user_id == UUID(uuidString: account.user),
               company_conversation_id == Self.conversation("company", tenant: tenant_id, user: user_id),
-              personal_conversation_id == Self.conversation("personal", tenant: tenant_id, user: user_id) else {
+              personal_conversation_id == Self.conversation("personal", tenant: tenant_id, user: user_id),
+              coding_conversation_id == nil || coding_conversation_id == Self.conversation("coding", tenant: tenant_id, user: user_id) else {
             throw APIError(status: 403, code: "company_mismatch")
         }
     }
@@ -62,6 +64,8 @@ struct ContinuityLink: Codable, Equatable, Sendable {
     let device: UUID
     let clearAfter: Int64
     let model: ContinuityModelChoice
+    // Optional for compatibility with saved links from before shared recall.
+    var sharedContext: Bool? = nil
 }
 
 struct WorkerReport: Decodable, Identifiable, Sendable {
