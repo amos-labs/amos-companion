@@ -561,10 +561,15 @@ final class CompanionModel {
            let through = turnParts.values.map(\.endMS).max() {
             do { try await audio.finalizeTranscript(through: through) }
             catch {
-                if !Task.isCancelled, epoch == sessionEpoch, microphoneActive {
-                    self.error = "AMOS couldn’t finish hearing this request. Check the words in Conversation before sending."
+                if case RoomAudioError.finalization = error,
+                   !Task.isCancelled, epoch == sessionEpoch, microphoneActive, !turnText.isEmpty {
+                    // Finalization timed out; commit the latest recognized transcript.
+                } else {
+                    if !Task.isCancelled, epoch == sessionEpoch, microphoneActive {
+                        self.error = "AMOS couldn’t finish hearing this request. Check the words in Conversation before sending."
+                    }
+                    return
                 }
-                return
             }
         }
         guard !Task.isCancelled, epoch == sessionEpoch else { return }
