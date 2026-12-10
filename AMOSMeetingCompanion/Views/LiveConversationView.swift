@@ -28,8 +28,8 @@ struct LiveConversationView: View {
                     Menu {
                         if shared {
                             Button("Clear Context") { Task { await parent.continuity.clearContext() } }.disabled(!parent.continuity.ready || model.state.isBusy)
-                            Button("Search shared history") { showHistory = true }.disabled(!parent.continuity.ready)
                         } else { Button(model.privateMode ? "Clear private conversation" : "New conversation") { model.newConversation() } }
+                        Button("Search conversation") { showHistory = true }.disabled(shared && !parent.continuity.ready)
                         Button("Meeting mode") { parent.enterMeeting() }
                         Toggle("Spoken replies", isOn: Binding(get: { model.speak }, set: { model.setVoice($0) }))
                     } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44) }
@@ -202,7 +202,7 @@ struct LiveConversationView: View {
             }.background(AmosBackdrop()).navigationTitle("Conversation").navigationBarTitleDisplayMode(.inline)
                 .sheet(isPresented:Binding(get:{ amendedID != nil },set:{ if !$0 { amendedID = nil } })) { if let id = amendedID { ContinuityAmendmentView(model:parent.continuity,id:id,device:parent.continuity.deviceID) } }
                 .onChange(of:model.scopeVersion) { _,_ in showImporter = false; showHistory = false; showShare = false; amendedID = nil; forgetting = nil }
-                .sheet(isPresented:$showHistory) { ContinuityHistoryView(model:parent.continuity,device:parent.continuity.deviceID) }
+                .sheet(isPresented:$showHistory) { ContinuityHistoryView(model:parent.continuity,conversation:model,shared:shared,device:parent.continuity.deviceID) }
                 .onChange(of:parent.continuity.scope?.key) { _,_ in showHistory = false; forgetting = nil }
                 .confirmationDialog("Forget this message across linked devices?",isPresented:Binding(get:{ forgetting != nil },set:{ if !$0 { forgetting = nil } }),titleVisibility:.visible) {
                     Button("Forget Message",role:.destructive) { if let event = forgetting { Task { await parent.continuity.forget(event) } }; forgetting = nil }

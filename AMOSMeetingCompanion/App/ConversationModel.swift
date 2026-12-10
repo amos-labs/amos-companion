@@ -197,7 +197,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if privateMode {
             guard privateAvailable else { error = "Private mode needs an iPhone with Apple Intelligence enabled and its on-device model ready. Nothing was sent to AMOS."; return }
             connected = true
-            if voice { do { try await enableMicrophone() } catch { self.error = "The microphone could not start." } }
+            if voice { do { try await enableMicrophone() } catch { self.error = (error as? RoomAudioError)?.errorDescription ?? "The microphone could not start." } }
             return
         }
         guard !managedContinuity || continuityLink != nil else { error = "Shared history is still syncing. Try again when it’s ready."; return }
@@ -228,7 +228,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 session = created; persist()
             }
             guard let session, epoch == currentEpoch else { return }
-            if speak, !microphoneActive { try audio.startPlaybackOnly() }
+            if speak, !voice, !microphoneActive { try audio.startPlaybackOnly() }
             if connection == nil {
                 let account = continuityLink?.scope.account
                 let client = ConversationConnection(token: token, factory: { [api] bearer in
@@ -320,7 +320,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             let expected = epoch
             if let beforeInput, !(await beforeInput()) { return }
             guard expected == epoch else { return }
-            do { try await enableMicrophone() } catch { self.error = "AMOS could not start on-device transcription." }
+            do { try await enableMicrophone() }
+            catch { self.error = (error as? RoomAudioError)?.errorDescription ?? "AMOS could not start on-device transcription." }
         }
     }
     private func enableMicrophone() async throws {
@@ -424,13 +425,20 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
            let through = turnParts.values.map(\.endMS).max() {
             do { try await finalizeRecognition(through) }
             catch {
-                if !Task.isCancelled, epoch == currentEpoch, microphoneActive {
-                    self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
+                if case RoomAudioError.finalization = error,
+                   !Task.isCancelled, epoch == currentEpoch, microphoneActive,
+                   !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Finalization timed out; proceed to submit the latest recognized transcript.
+                } else {
+                    if !Task.isCancelled, epoch == currentEpoch, microphoneActive {
+                        self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
+                    }
+                    return
                 }
-                return
             }
         }
-        guard !Task.isCancelled, epoch == currentEpoch, microphoneActive, !partial.isEmpty else { return }
+        guard !Task.isCancelled, epoch == currentEpoch, microphoneActive,
+              !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // Read after finalization: a volatile “lung” may have become “long”.
         let text = partial
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough

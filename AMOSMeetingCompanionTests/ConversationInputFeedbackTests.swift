@@ -32,9 +32,21 @@ final class ConversationInputFeedbackTests: XCTestCase {
         XCTAssertEqual(model.state.messages.map(\.text), ["Tell me about lung anatomy."])
     }
 
-    @MainActor func testUnconfirmedDraftIsRetainedForExplicitSendAndNeverAutomaticallySent() async {
+    @MainActor func testFinalizationTimeoutSubmitsLatestRecognizedTranscript() async {
         let model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "fixture" },
             finalizeRecognition: { _ in throw RoomAudioError.finalization })
+        defer { model.disconnect() }
+        model.microphoneActive = true; model.connected = true
+        model.transcribed(.init(text: "Review this draft", startMS: 0, endMS: 1500, isFinal: false))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertEqual(model.state.messages.map(\.text), ["Review this draft"])
+        XCTAssertEqual(model.partial, "")
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor func testInputFailureDuringFinalizationRetainsDraftForExplicitSend() async {
+        let model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "fixture" },
+            finalizeRecognition: { _ in throw RoomAudioError.input })
         defer { model.disconnect() }
         model.microphoneActive = true; model.connected = true
         model.transcribed(.init(text: "Review this draft", startMS: 0, endMS: 1500, isFinal: false))

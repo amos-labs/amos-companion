@@ -9,7 +9,7 @@ struct TranscriptSpan: Sendable {
     let isFinal: Bool
 }
 
-enum RoomAudioError: LocalizedError {
+enum RoomAudioError: LocalizedError, Equatable {
     case microphone, speechPermission, unsupported, asset, input, finalization
     var errorDescription: String? {
         switch self {
@@ -142,6 +142,10 @@ final class RoomAudio {
             }
         } catch { throw RoomAudioError.asset }
         try Task.checkCancellation()
+        if engine.isRunning && !capturing {
+            if hasTap { engine.inputNode.removeTap(onBus: 0); hasTap = false }
+            engine.stop()
+        }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         if session.isEchoCancelledInputAvailable { try session.setPrefersEchoCancelledInput(true) }
@@ -172,7 +176,7 @@ final class RoomAudio {
         guard capturing, let analyzer, let clock = inputClock else { throw RoomAudioError.input }
         let currentEpoch = epoch
         try await analyzer.finalize(through: CMTime(value: Int64(clock.milliseconds), timescale: 1000))
-        for _ in 0..<25 {
+        for _ in 0..<60 {
             try Task.checkCancellation()
             guard epoch == currentEpoch, capturing else { throw CancellationError() }
             if finalizedTranscriptThroughMS >= endMS { return }
@@ -208,6 +212,9 @@ final class RoomAudio {
                         startMS: max(0, Int(result.range.start.seconds * 1000)),
                         endMS: max(0, Int(CMTimeRangeGetEnd(result.range).seconds * 1000)), isFinal: result.isFinal)
                     defer {
+                        if result.isFinal {
+                            self.finalizedTranscriptThroughMS = max(self.finalizedTranscriptThroughMS, span.endMS)
+                        }
                         let time = result.resultsFinalizationTime.seconds
                         if time.isFinite, time >= 0 {
                             self.finalizedTranscriptThroughMS = max(self.finalizedTranscriptThroughMS,

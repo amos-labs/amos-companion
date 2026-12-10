@@ -68,6 +68,16 @@ struct ConversationState: Codable {
         messages.append(.init(id: UUID().uuidString, role: "user", text: text, status: "sending"))
         sending = true; question = nil; notice = nil
     }
+    func search(_ text: String) -> [ConversationMessage] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 500 else { return [] }
+        let tokens = trimmed.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        return messages.filter { message in
+            guard !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if tokens.isEmpty { return message.text.localizedCaseInsensitiveContains(trimmed) }
+            return tokens.allSatisfy { message.text.localizedCaseInsensitiveContains($0) }
+        }
+    }
     /// Stored events advance the replay cursor; live audio never does.
     @discardableResult mutating func apply(_ event: ConversationEvent, sessionID: String) -> Bool {
         guard event.schemaVersion == 1, event.sessionID == sessionID else { return false }

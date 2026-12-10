@@ -85,4 +85,25 @@ final class ContinuityStoreTests: XCTestCase {
         XCTAssertEqual(try store.draft(f.scope),"Company-only draft")
         XCTAssertThrowsError(try store.forget(row,scope:scopes.last!,device:f.device))
     }
+    func testMultiWordAndPrefixSearchMatchesSharedAndLocalMessages() throws {
+        let f = ContinuityFixture(), directory = directory(); defer { try? FileManager.default.removeItem(at:directory) }
+        let store = try ContinuityStore(directory:directory)
+        let handoff = f.event(text:"Keep the handoff draft for Tuesday deadline.")
+        let budget = f.event(text:"Quarterly revenue forecast and margin review.",kind:"assistant")
+        try store.apply(.init(more:false,events:[.init(seq:1,event:handoff),.init(seq:2,event:budget)]),scope:f.scope)
+        XCTAssertEqual(try store.search("Tuesday handoff",scope:f.scope).map(\.id),[handoff.id])
+        XCTAssertEqual(try store.search("Tues deadl",scope:f.scope).map(\.id),[handoff.id])
+        XCTAssertEqual(try store.search("\"forecast\" — margin!",scope:f.scope).map(\.id),[budget.id])
+        XCTAssertTrue(try store.search("Tuesday margin",scope:f.scope).isEmpty)
+
+        var state = ConversationState()
+        state.messages = [
+            .init(id:"m1",role:"user",text:"Prepare the Tuesday handoff summary.",status:"sent"),
+            .init(id:"m2",role:"assistant",text:"Quarterly revenue forecast is ready.",status:"completed")
+        ]
+        XCTAssertEqual(state.search("handoff tues").map(\.id),["m1"])
+        XCTAssertEqual(state.search("REVENUE fore").map(\.id),["m2"])
+        XCTAssertTrue(state.search("Tuesday revenue").isEmpty)
+        XCTAssertTrue(state.search("   ").isEmpty)
+    }
 }

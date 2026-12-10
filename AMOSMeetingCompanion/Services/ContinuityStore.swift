@@ -136,8 +136,11 @@ final class ContinuityStore {
     func search(_ text: String, scope: ContinuityScope) throws -> [ContinuityEvent] {
         let text = text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 500 else { return [] }
-        let phrase = "\"" + text.replacingOccurrences(of:"\"",with:"\"\"") + "\""
-        let matches = try query("SELECT event_id FROM history_fts WHERE history_fts MATCH ? AND scope=? LIMIT 100",[phrase,scope.key])
+        let tokens = text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let ftsQuery = tokens.isEmpty
+            ? "\"" + text.replacingOccurrences(of:"\"",with:"\"\"") + "\""
+            : tokens.map { "\"" + $0.replacingOccurrences(of:"\"",with:"\"\"") + "\"*" }.joined(separator:" AND ")
+        let matches = try query("SELECT event_id FROM history_fts WHERE history_fts MATCH ? AND scope=? LIMIT 100",[ftsQuery,scope.key])
         var result: [ContinuityEvent] = []; var found: Set<UUID> = []
         for match in matches {
             guard let raw = match.first ?? nil, let id = UUID(uuidString:raw), var item = try event(id,scope:scope) else { continue }
