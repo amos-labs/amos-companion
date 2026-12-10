@@ -7,6 +7,7 @@ final class ContinuityModel {
     private(set) var enabled = false
     private(set) var stream: ContinuityStream = .company
     private(set) var model: ContinuityModelChoice = .included
+    private(set) var sharedContext = false
     private(set) var identity: ContinuityIdentity?
     private(set) var ready = false
     private(set) var unavailable = false
@@ -39,8 +40,16 @@ final class ContinuityModel {
     private(set) var deviceID: UUID?
     var scope: ContinuityScope? {
         guard let identity, stream != .private else { return nil }
-        return .init(origin:api.baseURL.absoluteString,tenant:identity.tenant_id,user:identity.user_id,
-            conversation:stream == .company ? identity.company_conversation_id : identity.personal_conversation_id)
+        let conversation: UUID
+        switch stream {
+        case .company: conversation = identity.company_conversation_id
+        case .personal: conversation = identity.personal_conversation_id
+        case .coding:
+            guard let id = identity.coding_conversation_id else { return nil }
+            conversation = id
+        case .private: return nil
+        }
+        return .init(origin:api.baseURL.absoluteString,tenant:identity.tenant_id,user:identity.user_id,conversation:conversation)
     }
     var canInput: Bool { !enabled || (stream == .private && !unavailable) || (ready && !unavailable) }
     var personal: Bool { enabled && stream == .personal }
@@ -68,7 +77,7 @@ final class ContinuityModel {
         if self.account == account { return }
         saveDraft(); invalidate(); privateDraft = ""; identity = nil; self.account = account
         enabled = preferenceKey.map { preferences.bool(forKey:$0) } ?? false
-        stream = .company; model = .included; unavailable = false
+        stream = .company; model = .included; sharedContext = false; unavailable = false
         if enabled { loadSelection() }
         onContext?(nil,false)
     }
@@ -76,12 +85,14 @@ final class ContinuityModel {
         guard let key = preferenceKey else { return }
         saveDraft(); invalidate(); enabled = value; unavailable = false; identity = nil
         preferences.set(value,forKey:key)
-        stream = .company; model = .included
+        stream = .company; model = .included; sharedContext = false
+        if !value { preferences.removeObject(forKey:key+"/shared-context") }
         onContext?(nil,value)
         if value { loadSelection(); Task { await refresh() } }
     }
     private func loadSelection() {
         guard let key = preferenceKey else { return }
+        sharedContext = preferences.bool(forKey:key+"/shared-context")
         // Private mode never resumes its contents or microphone after launch.
         stream = ContinuityStream(rawValue:preferences.string(forKey:key+"/stream") ?? "company") ?? .company
         if stream == .private { stream = .company }
@@ -105,6 +116,15 @@ final class ContinuityModel {
         }
         onContext?(nil,true)
         if stream == .private { draft = privateDraft; ready = !unavailable }
+        else { Task { await refresh() } }
+    }
+    func setSharedContext(_ value: Bool) {
+        guard enabled, !unavailable, sharedContext != value, let key = preferenceKey else { return }
+        saveDraft(); invalidate(); onScopeChange?()
+        sharedContext = value; preferences.set(value,forKey:key+"/shared-context")
+        // A live server session retains its recall policy; replace it before the next input.
+        onContext?(nil,true)
+        if stream == .private { draft = privateDraft; ready = true }
         else { Task { await refresh() } }
     }
     func select(model: ContinuityModelChoice) {
@@ -152,7 +172,10 @@ final class ContinuityModel {
                 let fetched = try await api.continuityIdentity(account:account,token:bearer(expected))
                 guard epoch == expected else { return }; identity = fetched
             }
-            guard let scope else { return }
+            guard let scope else {
+                notice = "Coding conversations aren’t available on this AMOS server yet. Choose Work or Home."
+                return
+            }
             pendingDeletes = try store.pendingCount(scope)
             if deviceID == nil { deviceID = try DeviceContinuityID.load() }
             var after = try store.cursor(scope)
@@ -182,7 +205,7 @@ final class ContinuityModel {
             self.decisions = decisions; jobs = reports; rows = try store.rows(scope,limit:pageLimit)
             if !hasLoadedDraft { draft = try store.draft(scope); hasLoadedDraft = true }
             ready = true; notice = nil
-            let link = ContinuityLink(scope:scope,device:deviceID!,clearAfter:try store.clearCursor(scope),model:model)
+            let link = ContinuityLink(scope:scope,device:deviceID!,clearAfter:try store.clearCursor(scope),model:model,sharedContext:sharedContext ? true : nil)
             if published != link { published = link; onContext?(link,false) }
             onWorkersChanged?()
         } catch is CancellationError { return }

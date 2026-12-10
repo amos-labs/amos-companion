@@ -20,12 +20,19 @@ final class ContinuityViewTests: XCTestCase {
             .init(seq:1,event:f.event(text:"Keep the handoff draft for Tuesday.")),
             .init(seq:2,event:f.event(text:"The draft is set for Tuesday. The workstation is checking the risks section.",kind:"assistant"))]
         let card = try JSONSerialization.jsonObject(with:f.decisionData(decision))
+        var identity = try XCTUnwrap(JSONSerialization.jsonObject(with:f.identity) as? [String:Any])
+        identity["coding_conversation_id"] = ContinuityIdentity.conversation("coding",tenant:f.tenant,user:f.user).uuidString
+        let identityData = f.json(identity)
         let api = f.client { request in
             switch request.url!.path {
-            case "/api/v1/continuity/identity": return .init(data:f.identity)
-            case "/api/v1/continuity/events": return .init(data:f.page(rows))
+            case "/api/v1/continuity/identity": return .init(data:identityData)
+            case "/api/v1/continuity/events":
+                let conversation = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "conversation_id" }?.value
+                return .init(data:f.page(conversation == f.company.uuidString.lowercased() ? rows : []))
             case "/api/v1/worker-decisions": return .init(data:f.json(["decisions":[card]]))
-            case "/api/v1/continuity/jobs": return .init(data:f.json(["jobs":[[
+            case "/api/v1/continuity/jobs":
+                if request.url!.query?.contains(f.company.uuidString.lowercased()) != true { return .init(data:f.json(["jobs":[]])) }
+                return .init(data:f.json(["jobs":[[
                 "device_id":f.device.uuidString,"conversation_id":f.company.uuidString,"job_id":decision.spec.job_id,"revision":3,
                 "status":"awaiting_decision","stage":"verification","summary":"The draft is ready. Verification needs an isolated test database.",
                 "checks":[],"reported_at":ISO8601DateFormatter().string(from:Date().addingTimeInterval(-30)),"last_instruction":"queued"]]]))
@@ -44,6 +51,11 @@ final class ContinuityViewTests: XCTestCase {
         try await render(ContentView(model:model),name:"Inactive privacy cover")
         try await render(NavigationStack { List { WorkerDecisionCard(model:model,row:decision,expanded:true); WorkerReportSection(model:model) }.navigationTitle("Worker recovery") }.preferredColorScheme(.dark),name:"Worker recovery card")
         XCTAssertFalse(ContinuityHTTPRegistry.shared.requests(f.host).contains { $0.url!.path.hasSuffix("/choice") },"Rendering a card must never approve it")
+        model.continuity.setSharedContext(true); await model.continuity.refresh()
+        try await render(AccountView(model:model).preferredColorScheme(.dark),name:"Shared-context account settings")
+        model.continuity.select(stream:.coding); await model.continuity.refresh()
+        XCTAssertTrue(model.continuity.ready)
+        try await render(CompanionHomeView(model:model).preferredColorScheme(.dark),name:"Coding conversation and recall")
         model.continuity.configure(account:nil); model.conversation.disconnect()
     }
     @MainActor private func render<V: View>(_ view: V, name: String) async throws {

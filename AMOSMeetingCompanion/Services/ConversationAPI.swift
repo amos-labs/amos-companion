@@ -25,11 +25,12 @@ extension PlatformClient {
         let device_id: String?
         let clear_after: Int64?
         let model: String?
+        let shared_context: Bool?
     }
     func conversationSession(token: String, voice: CompanionVoice = .selected(), link: ContinuityLink? = nil) async throws -> ConversationSession {
         if let link { try validateContinuityScope(link.scope) }
         let body = ConversationCreate(voice:voice.rawValue,continuity_id:link?.scope.conversation.uuidString.lowercased(),
-            device_id:link?.device.uuidString.lowercased(),clear_after:link?.clearAfter,model:link?.model.rawValue)
+            device_id:link?.device.uuidString.lowercased(),clear_after:link?.clearAfter,model:link?.model.rawValue,shared_context:link?.sharedContext)
         return try await post("api/v1/companion/sessions", body: body, token: token, account: link?.scope.account)
     }
     func conversationSocket(_ session: ConversationSession, token: String, account: WorkerAccount? = nil) throws -> URLSessionWebSocketTask {
