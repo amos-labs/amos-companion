@@ -186,7 +186,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         disconnect(); state = ConversationState(); session = nil; company = ""; user = ""
     }
     func newConversation() { if !privateMode { store.remove(host: api.baseURL.absoluteString, company: storageCompany, user: user) }; disconnect(); session = nil; state = ConversationState(); heardAudio = []; ignoredResponses = [] }
-    private func connect(microphoneRequest expectedRequest: UUID? = nil) async {
+    func connect() async { await connect(microphoneRequest: nil) }
+
+    private func connect(microphoneRequest expectedRequest: UUID?) async {
         let preparePlayback = expectedRequest == nil
         #if DEBUG
         startupDiagnostic("AMOS conversation connect requested: starting=\(starting) scoped=\(!company.isEmpty) savedSession=\(session != nil)")

@@ -19,6 +19,27 @@ struct LiveConversationView: View {
         shared ? model.state.messages.filter { $0.role == "assistant" && $0.status == "streaming" } : model.state.messages
     }
     private var canInput: Bool { parent.continuity.canInput && (!model.privateMode || model.privateAvailable) }
+    private var voiceControls: some View {
+        HStack(spacing: 12) {
+            Button { parent.prepareConversation(); Task { await model.toggleMicrophone() } } label: {
+                Image(systemName: model.microphoneActive ? "mic.fill" : "mic").font(.title2).frame(width: 48, height: 48)
+            }.accessibilityLabel(model.microphoneActive ? "Pause microphone" : "Start voice conversation").disabled(model.starting || model.microphoneStarting || !canInput)
+            VStack(alignment: .leading) {
+                Text(model.word).font(.subheadline.weight(.medium))
+                    .foregroundStyle(model.word == "Hearing you" ? AmosTheme.mint : .white)
+                    .accessibilityIdentifier("conversationVoiceStatus")
+                if model.speaking, let source = model.speechSource { Text(source).font(.caption).foregroundStyle(AmosTheme.secondary) }
+                else if model.preparingVoice { Text("Your reply is being prepared.").font(.caption).foregroundStyle(AmosTheme.secondary) }
+                if model.speaking || model.preparingVoice || model.state.isBusy { Button("Stop") { model.stopReply() }.font(.footnote) }
+                else if model.session != nil && !model.connected { Button("Reconnect") { Task { await model.connect() } }.font(.footnote) }
+            }
+            Spacer()
+            if model.transferBusy { ProgressView() }
+            Button { importScope = model.scopeVersion; showImporter = true } label: { Image(systemName: "paperclip").frame(width: 44, height: 44) }
+                .accessibilityLabel("Attach a file, up to 10 MB").disabled(model.state.isBusy || model.transferBusy || !canInput || model.privateMode)
+        }.padding(.horizontal, 20)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -164,24 +185,7 @@ struct LiveConversationView: View {
                         .onChange(of: model.state.lastServerSeq) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                         .onChange(of: model.state.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 }
-                HStack(spacing: 12) {
-                    Button { parent.prepareConversation(); Task { await model.toggleMicrophone() } } label: {
-                        Image(systemName: model.microphoneActive ? "mic.fill" : "mic").font(.title2).frame(width: 48, height: 48)
-                    }.accessibilityLabel(model.microphoneActive ? "Pause microphone" : "Start voice conversation").disabled(model.starting || model.microphoneStarting || !canInput)
-                    VStack(alignment: .leading) {
-                        Text(model.word).font(.subheadline.weight(.medium))
-                            .foregroundStyle(model.word == "Hearing you" ? AmosTheme.mint : .white)
-                            .accessibilityIdentifier("conversationVoiceStatus")
-                        if model.speaking, let source = model.speechSource { Text(source).font(.caption).foregroundStyle(AmosTheme.secondary) }
-                        else if model.preparingVoice { Text("Your reply is being prepared.").font(.caption).foregroundStyle(AmosTheme.secondary) }
-                        if model.speaking || model.preparingVoice || model.state.isBusy { Button("Stop") { model.stopReply() }.font(.footnote) }
-                        else if model.session != nil && !model.connected { Button("Reconnect") { Task { await model.connect() } }.font(.footnote) }
-                    }
-                    Spacer()
-                    if model.transferBusy { ProgressView() }
-                    Button { importScope = model.scopeVersion; showImporter = true } label: { Image(systemName: "paperclip").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Attach a file, up to 10 MB").disabled(model.state.isBusy || model.transferBusy || !canInput || model.privateMode)
-                }.padding(.horizontal, 20)
+                voiceControls
                 if !model.partial.isEmpty {
                     Text("You: \(model.partial)").font(.subheadline).foregroundStyle(AmosTheme.mint)
                         .lineLimit(2).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading)
