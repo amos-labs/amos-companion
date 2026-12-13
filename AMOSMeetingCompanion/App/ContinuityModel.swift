@@ -133,17 +133,17 @@ final class ContinuityModel {
         if let key = preferenceKey { preferences.set(model.rawValue,forKey:key+"/model/"+stream.rawValue) }
         onContext?(nil,true); Task { await refresh() }
     }
-    func foreground() {
+    func foreground(pauseConversation: Bool = true) {
         guard enabled, !unavailable, stream != .private else { return }
         // Hide cached text before a reconnect can drain remote forget tombstones.
-        requireCatchup()
+        requireCatchup(pauseConversation: pauseConversation)
         Task { await refresh() }
     }
-    func requireCatchup() {
+    func requireCatchup(pauseConversation: Bool = true) {
         guard enabled, stream != .private else { return }
         saveDraft(); epoch = UUID(); refreshTask?.cancel(); refreshTask = nil
         ready = false; rows = []; jobs = []; decisions = []; syncing = false
-        onForeground?()
+        if pauseConversation { onForeground?() }
     }
     func suspend() { refreshTask?.cancel(); refreshTask = nil; syncing = false; onScopeChange?() }
     func refresh() async {

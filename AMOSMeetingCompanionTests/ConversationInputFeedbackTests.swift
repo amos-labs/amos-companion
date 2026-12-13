@@ -2,6 +2,50 @@ import XCTest
 @testable import AMOSMeetingCompanion
 
 final class ConversationInputFeedbackTests: XCTestCase {
+    @MainActor func testInterruptingMicStartupDuringHistoryCheckDoesNotOpenASession() async {
+        let fixture = ContinuityFixture()
+        defer { ContinuityHTTPRegistry.shared.remove(fixture.host) }
+        let model = ConversationModel(api: fixture.client(), token: { _ in
+            XCTFail("A cancelled microphone request should not start a session")
+            return "fixture"
+        })
+        model.configure(company: fixture.account.tenant, user: fixture.account.user)
+        let waiting = expectation(description: "Waiting for shared history")
+        var completeCheck: CheckedContinuation<Bool, Never>?
+        model.beforeInput = {
+            await withCheckedContinuation { continuation in
+                completeCheck = continuation
+                waiting.fulfill()
+            }
+        }
+
+        let start = Task { await model.toggleMicrophone() }
+        await fulfillment(of: [waiting], timeout: 2)
+        XCTAssertTrue(model.microphoneStarting)
+        // Leaving the app while syncing cancels the user's pending microphone request.
+        model.handleInterruption()
+        completeCheck?.resume(returning: true)
+        await start.value
+
+        XCTAssertFalse(model.microphoneStarting)
+        XCTAssertFalse(model.microphoneActive)
+        XCTAssertTrue(ContinuityHTTPRegistry.shared.requests(fixture.host).isEmpty)
+    }
+
+    @MainActor func testMicExplainsWhyUnsyncedHistoryBlocksStartup() async {
+        let fixture = ContinuityFixture()
+        let model = ConversationModel(api: PlatformClient(baseURL: fixture.url), token: { _ in "fixture" })
+        model.configure(company: fixture.account.tenant, user: fixture.account.user)
+        model.connected = true
+        model.beforeInput = { false }
+
+        await model.toggleMicrophone()
+
+        XCTAssertFalse(model.microphoneStarting)
+        XCTAssertFalse(model.microphoneActive)
+        XCTAssertEqual(model.error, "Shared history is still syncing. Try again when it’s ready.")
+    }
+
     @MainActor func testAutomaticSendUsesFinalCorrectionInsteadOfTheEarlierLungGuess() async throws {
         var model: ConversationModel!
         var finalizations = 0

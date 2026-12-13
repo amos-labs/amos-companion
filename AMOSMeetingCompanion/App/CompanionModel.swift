@@ -144,7 +144,7 @@ final class CompanionModel {
         playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] in self?.voiceActivity($0) }
-        audio.onFailure = { [weak self] _ in self?.captureFailed() }
+        audio.onFailure = { [weak self] failure in self?.captureFailed(failure) }
         playback.onEvent = { [weak self] type, payload in self?.connection?.record(type, payload) }
         playback.onStarted = { [weak self] in
             guard let self else { return }
@@ -427,7 +427,7 @@ final class CompanionModel {
                     "terms_applied": .bool(audio.termsApplied), "echo_cancel": .bool(audio.echoCancelled),
                     "bouncer": .string("unavailable")])
             } catch {
-                guard epoch == sessionEpoch else { return }
+                guard epoch == sessionEpoch, !Task.isCancelled, !(error is CancellationError) else { return }
                 audio.stop(); microphoneActive = false; session.end()
                 self.error = (error as? RoomAudioError)?.errorDescription ?? "AMOS could not start this meeting. Try again."
                 if let error = error as? APIError, error.invalidatesLogin { signOut() }
@@ -603,14 +603,14 @@ final class CompanionModel {
         case "worker.decision_changed": decisionRevision += 1
         case "session.ready":
             do {
-                if !session.locallyPaused { try audio.startCapture(); microphoneActive = true }
+                if !session.locallyPaused, !microphoneActive { try audio.startCapture(); microphoneActive = true }
                 session.ready()
                 #if DEBUG
                 startupDiagnostic("AMOS ready: state=\(session.word) microphone=\(microphoneActive)")
                 #endif
                 UIApplication.shared.isIdleTimerDisabled = microphoneActive
                 checkDeviceHealth()
-            } catch { captureFailed() }
+            } catch { captureFailed(error) }
         case "session.snapshot":
             guard let snapshot = try? event.decodedPayload(SessionSnapshot.self) else { return }
             // A reconnect snapshot never restarts an interrupted generation.
@@ -618,7 +618,7 @@ final class CompanionModel {
             session.reconcile(snapshot)
             if snapshot.capture == .capturing, !session.locallyPaused, !microphoneActive {
                 do { try audio.startCapture(); microphoneActive = true; UIApplication.shared.isIdleTimerDisabled = true }
-                catch { captureFailed() }
+                catch { captureFailed(error) }
             }
             if snapshot.capture == .paused, microphoneActive { pause(reason: "interruption") }
             if snapshot.capture == .ended { end() }
@@ -676,9 +676,9 @@ final class CompanionModel {
             session.decisionPending = false
         }
     }
-    private func captureFailed() {
+    private func captureFailed(_ failure: Error) {
         pause(reason: "interruption")
-        error = "On-device transcription stopped. Tap Resume to try again."
+        error = (failure as? RoomAudioError)?.errorDescription ?? RoomAudioError.recognition.errorDescription
     }
     private func transportFailed(_ error: Error) {
         end()
@@ -709,7 +709,8 @@ final class CompanionModel {
                 try await audio.prepare(); try Task.checkCancellation()
                 try audio.startCapture(); microphoneActive = true
                 committedThrough = -1; stableSpans = []; turnParts = [:]
-            } catch { captureFailed() }
+            } catch is CancellationError { return }
+            catch { captureFailed(error) }
         }
     }
     func checkDeviceHealth() {
