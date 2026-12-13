@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var phase
+    @State private var returningFromMicPermission = false
     @State private var showingDecisions = false
     @Bindable var model: CompanionModel
     var body: some View {
@@ -30,9 +31,21 @@ struct ContentView: View {
             }
         }
         .onChange(of:phase) { _,next in
-            if next == .active { model.continuity.foreground() }
-            else if next == .background { model.continuity.suspend(); showingDecisions = false }
-            else { model.workerDecisionsModel.cancelReviewOnly(); model.conversation.handleInterruption() }
+            switch next {
+            case .active:
+                // Still recheck shared history when returning from the system prompt.
+                model.continuity.foreground(pauseConversation: !returningFromMicPermission)
+                returningFromMicPermission = false
+            case .background:
+                returningFromMicPermission = false
+                model.conversation.handleInterruption()
+                model.continuity.suspend()
+                showingDecisions = false
+            default:
+                model.workerDecisionsModel.cancelReviewOnly()
+                returningFromMicPermission = model.conversation.requestingMicrophonePermission
+                if !returningFromMicPermission { model.conversation.handleInterruption() }
+            }
         }
         .overlay {
             if phase != .active, model.continuity.enabled { Color.black.ignoresSafeArea().overlay(Text("AMOS").foregroundStyle(.white)) }

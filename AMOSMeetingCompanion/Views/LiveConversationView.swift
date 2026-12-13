@@ -167,7 +167,7 @@ struct LiveConversationView: View {
                 HStack(spacing: 12) {
                     Button { parent.prepareConversation(); Task { await model.toggleMicrophone() } } label: {
                         Image(systemName: model.microphoneActive ? "mic.fill" : "mic").font(.title2).frame(width: 48, height: 48)
-                    }.accessibilityLabel(model.microphoneActive ? "Pause microphone" : "Start voice conversation").disabled(model.starting || !canInput)
+                    }.accessibilityLabel(model.microphoneActive ? "Pause microphone" : "Start voice conversation").disabled(model.starting || model.microphoneStarting || !canInput)
                     VStack(alignment: .leading) {
                         Text(model.word).font(.subheadline.weight(.medium))
                             .foregroundStyle(model.word == "Hearing you" ? AmosTheme.mint : .white)

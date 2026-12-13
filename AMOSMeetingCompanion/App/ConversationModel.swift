@@ -55,7 +55,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     private var company = ""
     private var user = ""
     private var epoch = UUID()
-    private var voiceWanted = false
+    private var microphoneRequest: UUID?
+    var microphoneStarting: Bool { microphoneRequest != nil }
+    var requestingMicrophonePermission: Bool { audio.requestingPermission }
     private var approvalBusy = false
     private var turnParts: [Int: TranscriptSpan] = [:]
     private var committedThrough = -1
@@ -71,7 +73,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var word: String {
         if workerReadback != nil { return "Reviewing decision" }
         if awaitingWorkerChoice { return "Listening for your decision" }
-        if starting { return "Preparing" }
+        if starting { return "Connecting" }
+        if microphoneStarting { return "Preparing microphone" }
         if connection != nil && !connected { return "Reconnecting" }
         if speaking { return "Speaking" }
         if microphoneActive, !partial.isEmpty { return "Hearing you" }
@@ -101,7 +104,10 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             if active { self.commitTask?.cancel() }
             else { self.scheduleCommit() }
         }
-        audio.onFailure = { [weak self] _ in self?.pauseMicrophone(); self?.error = "Speech recognition stopped. Tap the microphone to try again." }
+        audio.onFailure = { [weak self] error in
+            self?.pauseMicrophone()
+            self?.error = (error as? RoomAudioError)?.errorDescription ?? RoomAudioError.recognition.errorDescription
+        }
         playback.onLevel = { [weak self] in self?.level = $0 }
         playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
         playback.onStarted = { [weak self] in
@@ -180,7 +186,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         disconnect(); state = ConversationState(); session = nil; company = ""; user = ""
     }
     func newConversation() { if !privateMode { store.remove(host: api.baseURL.absoluteString, company: storageCompany, user: user) }; disconnect(); session = nil; state = ConversationState(); heardAudio = []; ignoredResponses = [] }
-    func connect(voice: Bool = false) async {
+    private func connect(microphoneRequest expectedRequest: UUID? = nil) async {
+        let preparePlayback = expectedRequest == nil
         #if DEBUG
         startupDiagnostic("AMOS conversation connect requested: starting=\(starting) scoped=\(!company.isEmpty) savedSession=\(session != nil)")
         #endif
@@ -193,11 +200,10 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             guard epoch == currentEpoch else { return }
             guard allowed else { error = "Reconnect shared history before starting this conversation."; return }
         }
-        guard epoch == currentEpoch else { return }
+        guard epoch == currentEpoch, expectedRequest == nil || microphoneRequest == expectedRequest else { return }
         if privateMode {
             guard privateAvailable else { error = "Private mode needs an iPhone with Apple Intelligence enabled and its on-device model ready. Nothing was sent to AMOS."; return }
             connected = true
-            if voice { do { try await enableMicrophone() } catch { self.error = (error as? RoomAudioError)?.errorDescription ?? "The microphone could not start." } }
             return
         }
         guard !managedContinuity || continuityLink != nil else { error = "Shared history is still syncing. Try again when it’s ready."; return }
@@ -228,7 +234,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 session = created; persist()
             }
             guard let session, epoch == currentEpoch else { return }
-            if speak, !voice, !microphoneActive { try audio.startPlaybackOnly() }
+            if speak, preparePlayback, !microphoneActive { try audio.startPlaybackOnly() }
             if connection == nil {
                 let account = continuityLink?.scope.account
                 let client = ConversationConnection(token: token, factory: { [api] bearer in
@@ -264,8 +270,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 try await Task.sleep(for: .milliseconds(100))
             }
             guard epoch == currentEpoch, connected else { throw APIError(status: 0, code: "not_connected") }
-            if voice { try await enableMicrophone() }
-            else if speak { try audio.startPlaybackOnly() }
+            if speak, preparePlayback { try audio.startPlaybackOnly() }
         } catch {
             guard epoch == currentEpoch else { return }
             if handleAuthorization(error) { return }
@@ -313,24 +318,46 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         catch { state.sending = false; state.notice = "Delivery was not confirmed. AMOS will not resend this message automatically."; persist(); return false }
     }
     func toggleMicrophone() async {
-        if awaitingWorkerChoice || workerReadback != nil { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?(); return }
-        if microphoneActive { pauseMicrophone() }
-        else if !connected { await connect(voice: true) }
-        else {
-            let expected = epoch
-            if let beforeInput, !(await beforeInput()) { return }
-            guard expected == epoch else { return }
-            do { try await enableMicrophone() }
-            catch { self.error = (error as? RoomAudioError)?.errorDescription ?? "AMOS could not start on-device transcription." }
+        if awaitingWorkerChoice || workerReadback != nil {
+            let cancelled = workerCancelled
+            cancelWorkerDecisionReadback()
+            cancelled?()
+            return
+        }
+        if microphoneActive { pauseMicrophone(); return }
+        guard microphoneRequest == nil, !starting, workerReady == nil else { return }
+        let request = UUID()
+        let expected = epoch
+        microphoneRequest = request
+        error = nil
+        defer { if microphoneRequest == request { microphoneRequest = nil } }
+        if !connected {
+            await connect(microphoneRequest: request)
+        } else if let beforeInput, !(await beforeInput()) {
+            if microphoneRequest == request, expected == epoch {
+                error = "Shared history is still syncing. Try again when it’s ready."
+            }
+            return
+        }
+        guard microphoneRequest == request, expected == epoch, connected else { return }
+        do { try await enableMicrophone() }
+        catch is CancellationError { return }
+        catch {
+            guard microphoneRequest == request, expected == epoch else { return }
+            self.error = (error as? RoomAudioError)?.errorDescription ?? RoomAudioError.input.errorDescription
         }
     }
+
     private func enableMicrophone() async throws {
         let currentEpoch = epoch
         if speaking || preparingVoice { stopReply() }
         audio.stop()
         try await audio.prepare()
-        guard epoch == currentEpoch, connected || workerReady != nil else { return }
-        try audio.startCapture(); microphoneActive = true; voiceWanted = true; committedThrough = -1; turnParts = [:]
+        guard epoch == currentEpoch, connected || workerReady != nil else { throw CancellationError() }
+        try audio.startCapture()
+        microphoneActive = true
+        committedThrough = -1
+        turnParts = [:]
         endpoint = VoiceTurnEndpoint()
         #if DEBUG
         startupDiagnostic("AMOS conversation microphone: active")
@@ -338,7 +365,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     func handleInterruption() { stopReply(); pauseMicrophone() }
     func pauseMicrophone() {
-        voiceWanted = false; microphoneActive = false; commitTask?.cancel(); audio.stop(); level = 0; partial = ""; turnParts = [:]
+        microphoneRequest = nil; microphoneActive = false; commitTask?.cancel(); audio.stop(); level = 0; partial = ""; turnParts = [:]
         endpoint = VoiceTurnEndpoint(); submittingVoice = false
     }
     func setVoice(_ enabled: Bool) {
@@ -489,6 +516,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     state.highestGeneration = generation
                     voiceResponseID = id; heardAudio.insert(id)
                     voiceRecovery.heard(id)
+                } catch is CancellationError {
+                    return
                 } catch {
                     self.error = "AMOS could not start spoken replies. Check the audio output and try again."
                 }
@@ -571,6 +600,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 }
                 guard !Task.isCancelled, currentEpoch == epoch else { return }
                 audio.endSpeechOutput(); speaking = false
+            } catch is CancellationError {
+                return
             } catch {
                 guard !Task.isCancelled, currentEpoch == epoch, speak else { return }
                 if handleAuthorization(error) { return }

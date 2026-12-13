@@ -1,6 +1,8 @@
 import AVFoundation
 import Speech
 import CoreMedia
+import OSLog
+import UIKit
 
 struct TranscriptSpan: Sendable {
     let text: String
@@ -10,14 +12,14 @@ struct TranscriptSpan: Sendable {
 }
 
 enum RoomAudioError: LocalizedError, Equatable {
-    case microphone, speechPermission, unsupported, asset, input, finalization
+    case microphone, unsupported, asset, input, recognition, finalization
     var errorDescription: String? {
         switch self {
         case .microphone: return "AMOS needs the microphone. You can allow it in Settings."
-        case .speechPermission: return "AMOS needs on-device speech recognition. You can allow it in Settings."
-        case .unsupported: return "On-device meeting transcription needs a supported iPhone running iOS 26."
+        case .unsupported: return "This iPhone doesn’t have an on-device English speech model that AMOS can use."
         case .asset: return "The on-device speech model did not download. Try again."
-        case .input: return "AMOS could not start the microphone. Try again."
+        case .input: return "AMOS couldn’t start the current microphone. If a headset is connected, try the iPhone microphone."
+        case .recognition: return "On-device speech recognition stopped. Tap the microphone or Resume to try again."
         case .finalization: return "Speech wasn’t confirmed. Review the transcript before sending."
         }
     }
@@ -87,12 +89,28 @@ final class RoomAudio {
     private(set) var capturing = false
     private(set) var termsApplied = false
     private var analyzer: SpeechAnalyzer?
-    private var transcriber: SpeechTranscriber?
+    private enum Transcriber {
+        case speech(SpeechTranscriber)
+        case dictation(DictationTranscriber)
+
+        var module: any SpeechModule {
+            switch self {
+            case .speech(let value): value
+            case .dictation(let value): value
+            }
+        }
+    }
+
+    private let logger = Logger(subsystem: "com.amoslabs.meetingcompanion", category: "microphone")
+    private var transcriber: Transcriber?
     private var detector: SpeechDetector?
     private var analyzerFormat: AVAudioFormat?
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var tasks: [Task<Void, Never>] = []
     private var hasTap = false
+    private var sessionActive = false
+    private var preparing = false
+    private(set) var requestingPermission = false
     private var epoch = UUID()
     private var inputClock: SpeechInputClock?
     private var echoGuard = PlaybackEchoGuard()
@@ -112,54 +130,127 @@ final class RoomAudio {
     }
     func startPlaybackOnly() throws {
         if engine.isRunning { return }
+        // Late reply audio cannot switch the session to playback during capture setup.
+        guard !preparing, analyzer == nil else { throw CancellationError() }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default)
         try session.setActive(true)
-        engine.prepare(); try engine.start()
+        sessionActive = true
+        engine.prepare()
+        do { try engine.start() }
+        catch { stop(); throw error }
     }
 
     func prepare() async throws {
-        let microphone = await AVAudioApplication.requestRecordPermission()
-        guard microphone else { throw RoomAudioError.microphone }
-        let speech = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+        guard !preparing, !capturing, analyzer == nil else { throw RoomAudioError.input }
+        let attempt = UUID()
+        epoch = attempt
+        preparing = true
+        defer { if epoch == attempt { preparing = false; requestingPermission = false } }
+        do {
+            requestingPermission = AVAudioApplication.shared.recordPermission == .undetermined
+            let granted = await AVAudioApplication.requestRecordPermission()
+            try checkPreparation(attempt)
+            guard granted else { throw RoomAudioError.microphone }
+            if requestingPermission {
+                // The first permission sheet briefly makes the app inactive.
+                for _ in 0..<40 {
+                    if UIApplication.shared.applicationState != .inactive { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                    try checkPreparation(attempt)
+                }
+            }
+            requestingPermission = false
+            let locale = Locale(identifier: "en-US")
+            if SpeechTranscriber.isAvailable,
+               let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
+                var preset = SpeechTranscriber.Preset.timeIndexedProgressiveTranscription
+                preset.reportingOptions.remove(.fastResults)
+                let primary = SpeechTranscriber(locale: supported, preset: preset)
+                do {
+                    try await prepareAnalyzer(.speech(primary), attempt: attempt)
+                } catch RoomAudioError.asset {
+                    try await prepareDictation(locale: locale, attempt: attempt)
+                }
+            } else {
+                try await prepareDictation(locale: locale, attempt: attempt)
+            }
+            try checkPreparation(attempt)
+            try activateCaptureSession()
+        } catch {
+            if epoch == attempt { stop() }
+            throw error
         }
-        guard speech == .authorized else { throw RoomAudioError.speechPermission }
-        guard SpeechTranscriber.isAvailable,
-              let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
+    }
+
+    private func prepareDictation(locale: Locale, attempt: UUID) async throws {
+        try checkPreparation(attempt)
+        guard let supported = await DictationTranscriber.supportedLocale(equivalentTo: locale) else {
             throw RoomAudioError.unsupported
         }
-        var preset = SpeechTranscriber.Preset.timeIndexedProgressiveTranscription
-        // Keep live captions and capture timestamps, but allow the larger
-        // recognition context instead of Apple's lower-accuracy fast mode.
-        preset.reportingOptions.remove(.fastResults)
-        let transcriber = SpeechTranscriber(locale: locale, preset: preset)
-        let detector = SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true)
-        let modules: [any SpeechModule] = [transcriber, detector]
+        let module = DictationTranscriber(locale: supported, preset: .progressiveLongDictation)
+        try await prepareAnalyzer(.dictation(module), attempt: attempt)
+    }
+
+    private func prepareAnalyzer(_ transcriber: Transcriber, attempt: UUID) async throws {
+        try checkPreparation(attempt)
+        var detector: SpeechDetector?
+        if case .speech = transcriber {
+            detector = SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true)
+        }
+        var modules = [transcriber.module]
+        if let detector { modules.append(detector) }
+        let analyzer = SpeechAnalyzer(modules: modules)
         do {
             if let installation = try await AssetInventory.assetInstallationRequest(supporting: modules) {
                 try await installation.downloadAndInstall()
             }
-        } catch { throw RoomAudioError.asset }
-        try Task.checkCancellation()
-        if engine.isRunning && !capturing {
-            if hasTap { engine.inputNode.removeTap(onBus: 0); hasTap = false }
-            engine.stop()
+            try checkPreparation(attempt)
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+                throw RoomAudioError.asset
+            }
+            try checkPreparation(attempt)
+            try await analyzer.prepareToAnalyze(in: format)
+            try checkPreparation(attempt)
+            self.transcriber = transcriber
+            self.detector = detector
+            self.analyzer = analyzer
+            analyzerFormat = format
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            try checkPreparation(attempt)
+            report(error, stage: "speech setup")
+            throw RoomAudioError.asset
         }
+    }
+
+    private func checkPreparation(_ attempt: UUID) throws {
+        try Task.checkCancellation()
+        guard epoch == attempt else { throw CancellationError() }
+    }
+
+    private func activateCaptureSession() throws {
+        if engine.isRunning { engine.stop() }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-        if session.isEchoCancelledInputAvailable { try session.setPrefersEchoCancelledInput(true) }
-        try session.setActive(true)
-        echoCancelled = session.isEchoCancelledInputEnabled
-        let native = engine.inputNode.outputFormat(forBus: 0)
-        guard native.sampleRate > 0, native.channelCount > 0,
-              let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules, considering: native) else {
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try session.setActive(true)
+            sessionActive = true
+        } catch {
+            report(error, stage: "microphone route")
             throw RoomAudioError.input
         }
-        let analyzer = SpeechAnalyzer(modules: modules)
-        try await analyzer.prepareToAnalyze(in: format)
-        self.transcriber = transcriber; self.detector = detector
-        self.analyzer = analyzer; self.analyzerFormat = format
+        // Echo cancellation is optional on some routes.
+        if session.isEchoCancelledInputAvailable {
+            do { try session.setPrefersEchoCancelledInput(true) }
+            catch { report(error, stage: "echo cancellation preference") }
+        }
+        echoCancelled = session.isEchoCancelledInputEnabled
+    }
+
+    private func report(_ error: Error, stage: String) {
+        let failure = error as NSError
+        logger.error("\(stage, privacy: .public) failed (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
     }
 
     func setTerms(_ terms: [String]) async {
@@ -186,7 +277,7 @@ final class RoomAudio {
     }
 
     func startCapture() throws {
-        guard !capturing, let analyzer, let transcriber, let detector, let analyzerFormat else { throw RoomAudioError.input }
+        guard !capturing, let analyzer, let transcriber, let analyzerFormat else { throw RoomAudioError.input }
         let currentEpoch = UUID(); epoch = currentEpoch
         let clock = SpeechInputClock(sampleRate: Int64(analyzerFormat.sampleRate))
         inputClock = clock; echoGuard = PlaybackEchoGuard()
@@ -194,61 +285,91 @@ final class RoomAudio {
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         self.continuation = continuation
         let native = engine.inputNode.outputFormat(forBus: 0)
-        guard let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation, clock: clock,
+        guard native.sampleRate > 0, native.channelCount > 0,
+              let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation, clock: clock,
             onLevel: { [weak self] level in
                 Task { @MainActor in
                     guard let self, self.epoch == currentEpoch else { return }
                     self.onLevel?(level)
                 }
             }) else {
+            stop()
             throw RoomAudioError.input
         }
         tasks.append(Task { [weak self] in
             do {
-                for try await result in transcriber.results {
-                    guard !Task.isCancelled, let self, self.epoch == currentEpoch else { return }
-                    guard result.range.start.seconds.isFinite, CMTimeRangeGetEnd(result.range).seconds.isFinite else { continue }
-                    let span = TranscriptSpan(text: String(result.text.characters),
-                        startMS: max(0, Int(result.range.start.seconds * 1000)),
-                        endMS: max(0, Int(CMTimeRangeGetEnd(result.range).seconds * 1000)), isFinal: result.isFinal)
-                    defer {
-                        if result.isFinal {
-                            self.finalizedTranscriptThroughMS = max(self.finalizedTranscriptThroughMS, span.endMS)
-                        }
-                        let time = result.resultsFinalizationTime.seconds
-                        if time.isFinite, time >= 0 {
-                            self.finalizedTranscriptThroughMS = max(self.finalizedTranscriptThroughMS,
-                                Int(min(time * 1000, Double(clock.milliseconds))))
-                        }
+                switch transcriber {
+                case .speech(let module):
+                    for try await result in module.results {
+                        guard let self, self.epoch == currentEpoch, !Task.isCancelled else { return }
+                        self.accept(result, text: String(result.text.characters), clock: clock)
                     }
-                    let explicit = Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text)
-                    guard self.echoGuard.accepts(start: span.startMS, end: span.endMS, text: span.text,
-                        echoCancelled: self.echoCancelled, explicitlyAddressed: explicit) else { continue }
-                    self.onTranscript?(span)
+                case .dictation(let module):
+                    for try await result in module.results {
+                        guard let self, self.epoch == currentEpoch, !Task.isCancelled else { return }
+                        self.accept(result, text: String(result.text.characters), clock: clock)
+                    }
                 }
-            } catch { if !Task.isCancelled, self?.epoch == currentEpoch { self?.onFailure?(error) } }
+            } catch { self?.captureFailed(error, attempt: currentEpoch) }
         })
-        tasks.append(Task { [weak self] in
-            do {
-                for try await result in detector.results {
-                    guard !Task.isCancelled, let self, self.epoch == currentEpoch else { return }
-                    self.onVoiceActivity?(result.speechDetected)
+        if let detector {
+            tasks.append(Task { [weak self] in
+                do {
+                    for try await result in detector.results {
+                        guard !Task.isCancelled, let self, self.epoch == currentEpoch else { return }
+                        self.onVoiceActivity?(result.speechDetected)
+                    }
+                } catch {
+                    guard let self, self.epoch == currentEpoch, !Task.isCancelled else { return }
+                    self.report(error, stage: "speech detection")
+                    self.onVoiceActivity?(false)
                 }
-            } catch { if !Task.isCancelled, self?.epoch == currentEpoch { self?.onFailure?(error) } }
-        })
+            })
+        }
         tasks.append(Task { [weak self] in
             do { try await analyzer.start(inputSequence: stream) }
-            catch { if !Task.isCancelled, self?.epoch == currentEpoch { self?.onFailure?(error) } }
+            catch { self?.captureFailed(error, attempt: currentEpoch) }
         })
         engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: native) { buffer, _ in bridge.feed(buffer) }
         hasTap = true
         do {
             engine.prepare(); try engine.start(); capturing = true
-        } catch { stop(); throw error }
+        } catch {
+            report(error, stage: "capture engine")
+            stop()
+            throw RoomAudioError.input
+        }
+    }
+
+    private func accept(_ result: any SpeechModuleResult, text: String, clock: SpeechInputClock) {
+        let start = result.range.start.seconds
+        let end = CMTimeRangeGetEnd(result.range).seconds
+        guard start.isFinite, end.isFinite else { return }
+        let span = TranscriptSpan(text: text, startMS: max(0, Int(start * 1000)),
+                                  endMS: max(0, Int(end * 1000)), isFinal: result.isFinal)
+        defer {
+            if span.isFinal { finalizedTranscriptThroughMS = max(finalizedTranscriptThroughMS, span.endMS) }
+            let time = result.resultsFinalizationTime.seconds
+            if time.isFinite, time >= 0 {
+                finalizedTranscriptThroughMS = max(finalizedTranscriptThroughMS,
+                    Int(min(time * 1000, Double(clock.milliseconds))))
+            }
+        }
+        let explicit = Addressing.isWakePhrase(text) || CompanionModel.isStop(text)
+        guard echoGuard.accepts(start: span.startMS, end: span.endMS, text: text,
+                                echoCancelled: echoCancelled, explicitlyAddressed: explicit) else { return }
+        onTranscript?(span)
+    }
+
+    private func captureFailed(_ error: Error, attempt: UUID) {
+        guard epoch == attempt, !Task.isCancelled else { return }
+        report(error, stage: "on-device recognition")
+        onFailure?(RoomAudioError.recognition)
     }
 
     func stop() {
         epoch = UUID()
+        preparing = false; requestingPermission = false; echoCancelled = false
         if hasTap { engine.inputNode.removeTap(onBus: 0); hasTap = false }
         capturing = false
         onLevel?(0)
@@ -256,9 +377,12 @@ final class RoomAudio {
         continuation?.finish(); continuation = nil
         tasks.forEach { $0.cancel() }; tasks = []
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
-        analyzer = nil; transcriber = nil; detector = nil
+        analyzer = nil; transcriber = nil; detector = nil; analyzerFormat = nil
         inputClock = nil; echoGuard = PlaybackEchoGuard()
         finalizedTranscriptThroughMS = -1
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if sessionActive {
+            sessionActive = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }
