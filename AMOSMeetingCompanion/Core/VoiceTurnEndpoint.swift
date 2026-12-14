@@ -2,19 +2,33 @@ import Foundation
 
 /// A detector's brief silence is not necessarily the end of a question.
 struct VoiceTurnEndpoint {
-    private var speechActive = false
+    private(set) var speechActive = false
+    private(set) var speechBeginnings = 0
     private var quietSince: TimeInterval?
     private var transcriptAt: TimeInterval = 0
     private var final = false
+    private var hasDetectorResults = false
+    private var latestEndMS = -1
 
     mutating func speech(_ active: Bool, at time: TimeInterval) {
-        if active { quietSince = nil }
+        hasDetectorResults = true
+        if active {
+            if !speechActive { speechBeginnings += 1 }
+            quietSince = nil
+        }
         else if speechActive || quietSince == nil { quietSince = time }
         speechActive = active
     }
-    mutating func transcript(final: Bool, at time: TimeInterval) {
-        transcriptAt = time; self.final = final
+    mutating func transcript(final: Bool, at time: TimeInterval, endMS: Int? = nil) {
+        transcriptAt = time
+        self.final = final
         if !speechActive, quietSince == nil { quietSince = time }
+        if let endMS, endMS > latestEndMS {
+            latestEndMS = endMS
+            // Some on-device models provide text without detector events.
+            // New words extend the pause on that path, but revisions do not.
+            if !hasDetectorResults { quietSince = time }
+        }
     }
     func delay(for text: String, at time: TimeInterval) -> TimeInterval? {
         guard !speechActive, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }

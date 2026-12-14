@@ -42,6 +42,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     let api: PlatformClient
     private let token: @Sendable (Bool) async throws -> String
     private let audio: RoomAudio
+    private let socketFactory: (URLSessionWebSocketTask) -> any CompanionSocket
     private let finalizeRecognition: @MainActor (Int) async throws -> Void
     private let delivery: ConversationAudioDelivery
     private let playback: PlatformPCMPlayer
@@ -57,6 +58,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     private var epoch = UUID()
     private var microphoneRequest: UUID?
     var microphoneStarting: Bool { microphoneRequest != nil }
+    private var captureID = UUID()
+    private var receivingMicAudio = false
     var requestingMicrophonePermission: Bool { audio.requestingPermission }
     private var approvalBusy = false
     private var turnParts: [Int: TranscriptSpan] = [:]
@@ -80,30 +83,26 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if microphoneActive, !partial.isEmpty { return "Hearing you" }
         if submittingVoice || state.isBusy { return "Thinking" }
         if preparingVoice { return "Preparing voice" }
-        return microphoneActive ? "Listening" : "Ready"
+        if microphoneActive { return receivingMicAudio ? "Listening" : "Checking microphone" }
+        return "Ready"
     }
     init(api: PlatformClient, token: @escaping @Sendable (Bool) async throws -> String, store: ConversationStore = .init(),
          finalizeRecognition: (@MainActor (Int) async throws -> Void)? = nil,
-         privateEngine: (any PrivateConversationEngine)? = nil) {
+         privateEngine: (any PrivateConversationEngine)? = nil,
+         socketFactory: @escaping (URLSessionWebSocketTask) -> any CompanionSocket = { SystemCompanionSocket($0) }) {
         let audio = RoomAudio()
         self.audio = audio
         self.finalizeRecognition = finalizeRecognition ?? { through in try await audio.finalizeTranscript(through: through) }
         self.api = api; self.token = token; self.store = store
+        self.socketFactory = socketFactory
         self.privateEngine = privateEngine ?? OnDeviceConversation()
         playback = PlatformPCMPlayer(engine: audio.engine, maximumFrames: 1200)
         delivery = ConversationAudioDelivery(audio: audio, playback: playback)
         super.init()
         localVoice.delegate = self
-        audio.onLevel = { [weak self] in if self?.speaking == false { self?.level = $0 } }
+        audio.onLevel = { [weak self] level in self?.microphoneLevel(level) }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
-        audio.onVoiceActivity = { [weak self] active in
-            guard let self else { return }
-            self.endpoint.speech(active, at: ProcessInfo.processInfo.systemUptime)
-            // A detector cannot distinguish the loudspeaker from the person.
-            // Barge-in follows an accepted transcript, after echo filtering.
-            if active { self.commitTask?.cancel() }
-            else { self.scheduleCommit() }
-        }
+        audio.onVoiceActivity = { [weak self] active in self?.voiceActivity(active) }
         audio.onFailure = { [weak self] error in
             self?.pauseMicrophone()
             self?.error = (error as? RoomAudioError)?.errorDescription ?? RoomAudioError.recognition.errorDescription
@@ -239,8 +238,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             if speak, preparePlayback, !microphoneActive { try audio.startPlaybackOnly() }
             if connection == nil {
                 let account = continuityLink?.scope.account
-                let client = ConversationConnection(token: token, factory: { [api] bearer in
-                    SystemCompanionSocket(try api.conversationSocket(session, token: bearer,account:account))
+                let client = ConversationConnection(token: token, factory: { [api, socketFactory] bearer in
+                    socketFactory(try api.conversationSocket(session, token: bearer,account:account))
                 })
                 client.pinned = account != nil
                 client.onAuthorizationFailure = { [weak self] in self?.onAuthorizationFailure?() }
@@ -288,6 +287,10 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
     @discardableResult func send(_ text: String, interrupting: Bool = false) async -> Bool {
+        await send(text, interrupting: interrupting, authorizedCapture: nil)
+    }
+
+    private func send(_ text: String, interrupting: Bool, authorizedCapture: UUID?) async -> Bool {
         if workerReadback != nil || awaitingWorkerChoice { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?() }
         #if DEBUG
         startupDiagnostic("AMOS conversation send requested: connected=\(connected) busy=\(state.isBusy) starting=\(starting) transfer=\(transferBusy)")
@@ -295,7 +298,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 8000, !transferBusy, !state.isBusy || interrupting else { return false }
         let currentEpoch = epoch
-        if let beforeInput {
+        if authorizedCapture == nil, let beforeInput {
             let allowed = await beforeInput()
             guard epoch == currentEpoch else { return false }
             guard allowed else { error = "Reconnect and sync shared history before sending. Nothing was resent."; return false }
@@ -306,7 +309,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         guard connected, epoch == currentEpoch else { return false }
         if speaking || preparingVoice { stopReply() }
         if let interruptionTask { await interruptionTask.value }
-        guard epoch == currentEpoch, connected, !state.isBusy || interrupting else { return false }
+        guard epoch == currentEpoch, connected, !Task.isCancelled,
+              authorizedCapture == nil || authorizedCapture == captureID,
+              !state.isBusy || interrupting else { return false }
         state.submitted(text); persist()
         do {
             guard let connection else { throw APIError(status: 0, code: "not_connected") }
@@ -357,6 +362,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         try await audio.prepare()
         guard epoch == currentEpoch, connected || workerReady != nil else { throw CancellationError() }
         try audio.startCapture()
+        captureID = UUID()
+        receivingMicAudio = false
         microphoneActive = true
         committedThrough = -1
         turnParts = [:]
@@ -367,6 +374,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     func handleInterruption() { stopReply(); pauseMicrophone() }
     func pauseMicrophone() {
+        captureID = UUID()
+        receivingMicAudio = false
         microphoneRequest = nil; microphoneActive = false; commitTask?.cancel(); audio.stop(); level = 0; partial = ""; turnParts = [:]
         endpoint = VoiceTurnEndpoint(); submittingVoice = false
     }
@@ -410,6 +419,9 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     func transcribed(_ span: TranscriptSpan) {
         guard microphoneActive, span.endMS > committedThrough, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if !span.isFinal, turnParts.values.contains(where: {
+            $0.isFinal && $0.startMS < span.endMS && $0.endMS > span.startMS
+        }) { return }
         if workerReadback != nil { let cancelled = workerCancelled; cancelWorkerDecisionReadback(); cancelled?(); return }
         if speaking {
             guard audio.echoCancelled || Addressing.isWakePhrase(span.text) || CompanionModel.isStop(span.text) else { return }
@@ -422,56 +434,81 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         for (key, old) in turnParts where old.startMS < span.endMS && old.endMS > span.startMS { turnParts.removeValue(forKey: key) }
         turnParts[span.startMS] = span
         partial = turnParts.sorted(by: { $0.key < $1.key }).map(\.value.text).joined(separator: " ")
-        endpoint.transcript(final: span.isFinal, at: ProcessInfo.processInfo.systemUptime)
+        endpoint.transcript(final: span.isFinal, at: ProcessInfo.processInfo.systemUptime, endMS: span.endMS)
         if firstWords, UIApplication.shared.applicationState == .active {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
         }
         scheduleCommit()
     }
+    func microphoneLevel(_ newLevel: Double) {
+        if microphoneActive { receivingMicAudio = true }
+        if !speaking { level = newLevel }
+    }
+
+    func voiceActivity(_ active: Bool) {
+        guard microphoneActive else { return }
+        endpoint.speech(active, at: ProcessInfo.processInfo.systemUptime)
+        scheduleCommit()
+    }
+
     private func scheduleCommit() {
-        guard !turnParts.isEmpty else { return }
+        guard !submittingVoice, !turnParts.isEmpty else { return }
         commitTask?.cancel()
         guard let delay = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
         commitTask = Task {
-            try? await Task.sleep(for: .seconds(delay))
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, microphoneActive else { return }
             guard let remaining = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
             if remaining > 0.02 { scheduleCommit(); return }
             await submitVoiceTurn(finalize: true)
         }
     }
+
     func submitVoiceTurn(finalize: Bool = false) async {
         guard microphoneActive, !partial.isEmpty, !transferBusy, !submittingVoice else { return }
         let currentEpoch = epoch
+        let capture = captureID
+        let speechBeginnings = endpoint.speechBeginnings
+        let through = turnParts.values.map(\.endMS).max() ?? 0
+        var reschedule = false
         submittingVoice = true
         defer {
-            if epoch == currentEpoch {
+            if epoch == currentEpoch, captureID == capture {
                 submittingVoice = false
-                if Task.isCancelled, microphoneActive, !turnParts.isEmpty { scheduleCommit() }
+                if reschedule, microphoneActive, !turnParts.isEmpty { scheduleCommit() }
             }
         }
-        if finalize, turnParts.values.contains(where: { !$0.isFinal }),
-           let through = turnParts.values.map(\.endMS).max() {
+
+        if finalize, turnParts.values.contains(where: { !$0.isFinal }) {
             do { try await finalizeRecognition(through) }
+            catch RoomAudioError.finalization { /* Use the latest words when Apple's final result times out. */ }
+            catch is CancellationError { return }
             catch {
-                if case RoomAudioError.finalization = error,
-                   !Task.isCancelled, epoch == currentEpoch, microphoneActive,
-                   !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    // Finalization timed out; proceed to submit the latest recognized transcript.
-                } else {
-                    if !Task.isCancelled, epoch == currentEpoch, microphoneActive {
-                        self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
-                    }
-                    return
+                if !Task.isCancelled, epoch == currentEpoch, captureID == capture {
+                    self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
                 }
+                return
             }
         }
-        guard !Task.isCancelled, epoch == currentEpoch, microphoneActive,
+        guard !Task.isCancelled, epoch == currentEpoch, captureID == capture, microphoneActive else { return }
+        if let beforeInput, !(await beforeInput()) {
+            if epoch == currentEpoch, captureID == capture {
+                error = "Shared history couldn’t sync. Your words are still here. Try Send when it reconnects."
+            }
+            return
+        }
+        guard !Task.isCancelled, epoch == currentEpoch, captureID == capture, microphoneActive,
               !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        // Read after finalization: a volatile “lung” may have become “long”.
+        // An ordinary final correction can update the words without restarting the turn.
+        if finalize && (endpoint.speechActive || endpoint.speechBeginnings != speechBeginnings ||
+                        turnParts.values.contains(where: { !$0.isFinal && $0.endMS > through + 100 })) {
+            reschedule = true
+            return
+        }
         let text = partial
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
         turnParts = [:]; partial = ""; endpoint = VoiceTurnEndpoint()
+        reschedule = true
         if Addressing.isOnlyWakePhrase(text) { return }
         if onWorkerChoice?(text) == true { return }
         let decision = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
@@ -479,7 +516,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             if ["yes", "approve", "yes approve"].contains(decision) { await decide(true); return }
             if ["no", "deny", "decline", "not yet"].contains(decision) { await decide(false); return }
         }
-        await send(text, interrupting: true)
+        _ = await send(text, interrupting: true, authorizedCapture: capture)
     }
     private func receive(_ event: ConversationEvent) {
         guard let session else { return }

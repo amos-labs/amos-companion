@@ -12,13 +12,14 @@ struct TranscriptSpan: Sendable {
 }
 
 enum RoomAudioError: LocalizedError, Equatable {
-    case microphone, unsupported, asset, input, recognition, finalization
+    case microphone, unsupported, asset, input, noAudio, recognition, finalization
     var errorDescription: String? {
         switch self {
         case .microphone: return "AMOS needs the microphone. You can allow it in Settings."
         case .unsupported: return "This iPhone doesn’t have an on-device English speech model that AMOS can use."
         case .asset: return "The on-device speech model did not download. Try again."
         case .input: return "AMOS couldn’t start the current microphone. If a headset is connected, try the iPhone microphone."
+        case .noAudio: return "No audio is reaching AMOS. Tap the microphone to try again, or switch to the iPhone microphone if you’re using a headset."
         case .recognition: return "On-device speech recognition stopped. Tap the microphone or Resume to try again."
         case .finalization: return "Speech wasn’t confirmed. Review the transcript before sending."
         }
@@ -26,28 +27,29 @@ enum RoomAudioError: LocalizedError, Equatable {
 }
 
 /// Converts on the tap's serial audio callback. Buffers are owned by the analyzer stream.
-private final class AnalyzerInputBridge: @unchecked Sendable {
+final class AnalyzerInputBridge: @unchecked Sendable {
     let continuation: AsyncStream<AnalyzerInput>.Continuation
     let format: AVAudioFormat
+    private let source: AVAudioFormat
     let converter: AVAudioConverter
     let onLevel: @Sendable (Double) -> Void
     let clock: SpeechInputClock
+    private let onFailure: @Sendable () -> Void
+    private var failed = false
     private var meterTick = 0
     init?(source: AVAudioFormat, destination: AVAudioFormat,
           continuation: AsyncStream<AnalyzerInput>.Continuation, clock: SpeechInputClock,
-          onLevel: @escaping @Sendable (Double) -> Void) {
+          onLevel: @escaping @Sendable (Double) -> Void, onFailure: @escaping @Sendable () -> Void) {
         guard let converter = AVAudioConverter(from: source, to: destination) else { return nil }
         self.converter = converter; self.format = destination; self.continuation = continuation
+        self.source = source
         self.onLevel = onLevel
+        self.onFailure = onFailure
         self.clock = clock
     }
     func feed(_ input: AVAudioPCMBuffer) {
-        meterTick += 1
-        if meterTick % 3 == 0, let channel = input.floatChannelData?[0], input.frameLength > 0 {
-            var energy: Double = 0
-            for sample in 0..<Int(input.frameLength) { energy += Double(channel[sample] * channel[sample]) }
-            onLevel(min(1, sqrt(energy / Double(input.frameLength)) * 10))
-        }
+        guard !failed, input.frameLength > 0 else { return }
+        guard source.isEqual(input.format) else { fail(); return }
         let ratio = format.sampleRate / input.format.sampleRate
         let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio) + 64)
         guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
@@ -57,11 +59,29 @@ private final class AnalyzerInputBridge: @unchecked Sendable {
             guard let buffer = inputBox.take() else { status.pointee = .noDataNow; return nil }
             status.pointee = .haveData; return buffer
         }
-        if error == nil, status != .error, output.frameLength > 0 {
-            let start = clock.advance(frames: Int64(output.frameLength))
-            continuation.yield(AnalyzerInput(buffer: output,
-                bufferStartTime: CMTime(value: start, timescale: CMTimeScale(clock.sampleRate))))
+        guard error == nil, status != .error else { fail(); return }
+        guard output.frameLength > 0 else { return }
+        let start = clock.advance(frames: Int64(output.frameLength))
+        let item = AnalyzerInput(buffer: output,
+            bufferStartTime: CMTime(value: start, timescale: CMTimeScale(clock.sampleRate)))
+        if case .dropped = continuation.yield(item) { fail(); return }
+
+        if meterTick % 3 == 0 {
+            var energy: Double = 0
+            if let channel = input.floatChannelData?[0] {
+                for sample in 0..<Int(input.frameLength) {
+                    let value = Double(channel[sample * input.stride])
+                    energy += value * value
+                }
+            }
+            onLevel(min(1, sqrt(energy / Double(input.frameLength)) * 10))
         }
+        meterTick += 1
+    }
+
+    private func fail() {
+        failed = true
+        onFailure()
     }
 }
 
@@ -115,6 +135,7 @@ final class RoomAudio {
     private var inputClock: SpeechInputClock?
     private var echoGuard = PlaybackEchoGuard()
     private var finalizedTranscriptThroughMS = -1
+    private let finalizer = SpeechFinalization()
 
     func beginSpeechOutput(text: String) {
         guard let inputClock else { return }
@@ -264,16 +285,12 @@ final class RoomAudio {
     /// Publish final recognition without ending continuous capture. A result
     /// stream can be consumed after finalize returns, so wait for its delivery.
     func finalizeTranscript(through endMS: Int) async throws {
-        guard capturing, let analyzer, let clock = inputClock else { throw RoomAudioError.input }
-        let currentEpoch = epoch
-        try await analyzer.finalize(through: CMTime(value: Int64(clock.milliseconds), timescale: 1000))
-        for _ in 0..<60 {
-            try Task.checkCancellation()
-            guard epoch == currentEpoch, capturing else { throw CancellationError() }
-            if finalizedTranscriptThroughMS >= endMS { return }
-            try await Task.sleep(for: .milliseconds(20))
+        guard capturing, let analyzer else { throw RoomAudioError.input }
+        try await finalizer.wait(through: endMS, finalizedThrough: { self.finalizedTranscriptThroughMS }) {
+            // Asking for the latest captured timestamp can wait on audio that
+            // has not reached the analyzer. Flush what the analyzer consumed.
+            try await analyzer.finalize(through: nil)
         }
-        throw RoomAudioError.finalization
     }
 
     func startCapture() throws {
@@ -291,6 +308,11 @@ final class RoomAudio {
                 Task { @MainActor in
                     guard let self, self.epoch == currentEpoch else { return }
                     self.onLevel?(level)
+                }
+            }, onFailure: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.epoch == currentEpoch else { return }
+                    self.onFailure?(RoomAudioError.input)
                 }
             }) else {
             stop()
@@ -310,6 +332,8 @@ final class RoomAudio {
                         self.accept(result, text: String(result.text.characters), clock: clock)
                     }
                 }
+                // A result sequence can close without throwing.
+                self?.captureFailed(RoomAudioError.recognition, attempt: currentEpoch)
             } catch { self?.captureFailed(error, attempt: currentEpoch) }
         })
         if let detector {
@@ -330,7 +354,19 @@ final class RoomAudio {
             do { try await analyzer.start(inputSequence: stream) }
             catch { self?.captureFailed(error, attempt: currentEpoch) }
         })
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: native) { buffer, _ in bridge.feed(buffer) }
+        tasks.append(Task { [weak self] in
+            var progress = MicrophoneAudioProgress()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.epoch == currentEpoch, self.capturing else { return }
+                if progress.stalled(at: clock.milliseconds) {
+                    self.report(RoomAudioError.noAudio, stage: "capture progress")
+                    self.onFailure?(RoomAudioError.noAudio)
+                    return
+                }
+            }
+        })
+        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in bridge.feed(buffer) }
         hasTap = true
         do {
             engine.prepare(); try engine.start(); capturing = true
@@ -380,6 +416,7 @@ final class RoomAudio {
         analyzer = nil; transcriber = nil; detector = nil; analyzerFormat = nil
         inputClock = nil; echoGuard = PlaybackEchoGuard()
         finalizedTranscriptThroughMS = -1
+        finalizer.reset()
         if sessionActive {
             sessionActive = false
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

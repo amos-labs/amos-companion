@@ -61,6 +61,9 @@ final class CompanionModel {
     private var commitTask: Task<Void, Never>?
     private var approvalTimeout: Task<Void, Never>?
     private var turnParts: [Int: TranscriptSpan] = [:]
+    private var turnEndpoint = VoiceTurnEndpoint()
+    private var finalizingTurn = false
+    private var captureID = UUID()
     private var turnID = UUID().uuidString
     private var turnSource = "wake"
     private var followUpSeconds = 8
@@ -381,7 +384,7 @@ final class CompanionModel {
         sessionEpoch = UUID(); let epoch = sessionEpoch
         session.prepare(); presentation.hide(); error = nil; thermalWarned = false; batteryWarned = false
         playback.reset()
-        turnParts = [:]; stableSpans = []; committedThrough = -1; turnID = UUID().uuidString
+        resetTurn(); stableSpans = []; committedThrough = -1; turnID = UUID().uuidString
         receivedEvents = 0; sentSpans = 0; voiceAvailable = true
         operation = Task {
             do {
@@ -442,7 +445,7 @@ final class CompanionModel {
         operation?.cancel()
         playback.interrupt(reason: "stop_phrase"); warningVoice.stopSpeaking(at: .immediate)
         audio.stop(); microphoneActive = false
-        followUp?.cancel(); commitTask?.cancel(); turnParts = [:]
+        followUp?.cancel(); resetTurn()
         session.pause()
         connection?.record("session.pause", ["reason": .string(reason)])
         UIApplication.shared.isIdleTimerDisabled = false
@@ -457,7 +460,7 @@ final class CompanionModel {
                 try await audio.prepare(); try Task.checkCancellation()
                 try audio.startCapture(); microphoneActive = true
                 // Analyzer timestamps restart at zero for every new capture stream.
-                committedThrough = -1; stableSpans = []; turnParts = [:]
+                committedThrough = -1; stableSpans = []; resetTurn()
                 session.resume(); connection?.record("session.resume")
                 UIApplication.shared.isIdleTimerDisabled = true
                 refreshActivity()
@@ -471,7 +474,7 @@ final class CompanionModel {
         sessionEpoch = UUID()
         operation?.cancel(); followUp?.cancel(); commitTask?.cancel(); approvalTimeout?.cancel()
         playback.interrupt(reason: "stop_phrase"); warningVoice.stopSpeaking(at: .immediate)
-        audio.stop(); microphoneActive = false; session.end(); presentation.hide(); turnParts = [:]
+        audio.stop(); microphoneActive = false; session.end(); presentation.hide(); resetTurn()
         UIApplication.shared.isIdleTimerDisabled = false
         activity.end()
         let connection = connection; self.connection = nil
@@ -527,6 +530,9 @@ final class CompanionModel {
             }
         }
         guard addressed else { return }
+        if !span.isFinal, turnParts.values.contains(where: {
+            $0.isFinal && $0.startMS < span.endMS && $0.endMS > span.startMS
+        }) { return }
         for (key, old) in turnParts where old.startMS < span.endMS && old.endMS > span.startMS {
             turnParts.removeValue(forKey: key)
         }
@@ -534,49 +540,80 @@ final class CompanionModel {
         if !span.isFinal {
             connection?.record("transcript.partial", ["turn_id": .string(turnID), "text": .string(turnText)])
         }
-        // A short debounce also handles devices that do not report a detector end event.
+        turnEndpoint.transcript(final: span.isFinal, at: ProcessInfo.processInfo.systemUptime, endMS: span.endMS)
         scheduleCommit()
     }
     private var turnText: String {
         turnParts.sorted(by: { $0.key < $1.key }).map(\.value.text).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    private func voiceActivity(_ speaking: Bool) {
-        if speaking {
-            commitTask?.cancel()
-            // Accepted partial transcripts perform barge-in after echo filtering.
-        } else if !turnParts.isEmpty { scheduleCommit(delayMS: 400) }
-    }
-    private func scheduleCommit(delayMS: Int = 700) {
+    private func resetTurn() {
+        captureID = UUID()
         commitTask?.cancel()
+        turnParts.removeAll()
+        turnEndpoint = VoiceTurnEndpoint()
+        finalizingTurn = false
+    }
+
+    private func voiceActivity(_ speaking: Bool) {
+        guard microphoneActive else { return }
+        turnEndpoint.speech(speaking, at: ProcessInfo.processInfo.systemUptime)
+        scheduleCommit()
+    }
+
+    private func scheduleCommit() {
+        guard !finalizingTurn, !turnParts.isEmpty else { return }
+        commitTask?.cancel()
+        let delay: TimeInterval
+        if Self.isStop(turnText) {
+            delay = 0.25
+        } else {
+            guard let wait = turnEndpoint.delay(for: turnText, at: ProcessInfo.processInfo.systemUptime) else { return }
+            delay = wait
+        }
         commitTask = Task {
-            try? await Task.sleep(for: .milliseconds(delayMS))
-            guard !Task.isCancelled else { return }; await commitTurn()
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled, microphoneActive else { return }
+            await commitTurn()
         }
     }
+
     private func commitTurn() async {
-        let epoch = sessionEpoch
-        if !Self.isStop(turnText), !Addressing.isOnlyWakePhrase(turnText),
-           turnParts.values.contains(where: { !$0.isFinal }),
-           let through = turnParts.values.map(\.endMS).max() {
-            do { try await audio.finalizeTranscript(through: through) }
-            catch {
-                if case RoomAudioError.finalization = error,
-                   !Task.isCancelled, epoch == sessionEpoch, microphoneActive, !turnText.isEmpty {
-                    // Finalization timed out; commit the latest recognized transcript.
-                } else {
-                    if !Task.isCancelled, epoch == sessionEpoch, microphoneActive {
-                        self.error = "AMOS couldn’t finish hearing this request. Check the words in Conversation before sending."
-                    }
-                    return
-                }
+        guard !finalizingTurn, !turnParts.isEmpty else { return }
+        let capture = captureID
+        let speechBeginnings = turnEndpoint.speechBeginnings
+        let through = turnParts.values.map(\.endMS).max() ?? 0
+        var reschedule = false
+        finalizingTurn = true
+        defer {
+            if captureID == capture {
+                finalizingTurn = false
+                if reschedule { scheduleCommit() }
             }
         }
-        guard !Task.isCancelled, epoch == sessionEpoch else { return }
+        if !Self.isStop(turnText), !Addressing.isOnlyWakePhrase(turnText),
+           turnParts.values.contains(where: { !$0.isFinal }) {
+            do { try await audio.finalizeTranscript(through: through) }
+            catch RoomAudioError.finalization { /* Submit the latest words after the bounded wait. */ }
+            catch is CancellationError { return }
+            catch {
+                if captureID == capture, microphoneActive, !Task.isCancelled {
+                    self.error = "AMOS couldn’t finish hearing this request. Try speaking again."
+                }
+                return
+            }
+        }
+        guard captureID == capture, !Task.isCancelled, microphoneActive else { return }
         let text = turnText
-        guard !text.isEmpty, microphoneActive else { return }
+        guard !text.isEmpty else { return }
+        if !Self.isStop(text) && (turnEndpoint.speechActive || turnEndpoint.speechBeginnings != speechBeginnings ||
+            turnParts.values.contains(where: { !$0.isFinal && $0.endMS > through + 100 })) {
+            reschedule = true
+            return
+        }
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
         turnParts = [:]
+        turnEndpoint = VoiceTurnEndpoint()
         let normalized = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
         if normalized.contains("back to the meeting") {
             session.dialogue = .following; deadline = .distantPast; followUp?.cancel(); return
@@ -627,7 +664,7 @@ final class CompanionModel {
         case "response.begin":
             guard microphoneActive, !session.locallyPaused, let id = p["response_id"]?.string,
                   let generation = p["generation"]?.integer else { return }
-            commitTask?.cancel(); turnParts = [:]; followUp?.cancel(); deadline = .distantPast
+            followUp?.cancel(); deadline = .distantPast
             spokenReplyText = p["text"]?.string ?? ""
             if playback.begin(id: id, generation: generation) { session.dialogue = .preparingReply }
         case "response.audio":
@@ -703,12 +740,13 @@ final class CompanionModel {
     func routeChanged() {
         guard microphoneActive, !session.locallyPaused else { return }
         playback.interrupt(reason: "gap"); audio.stop(); microphoneActive = false
+        resetTurn()
         operation?.cancel()
         operation = Task {
             do {
                 try await audio.prepare(); try Task.checkCancellation()
                 try audio.startCapture(); microphoneActive = true
-                committedThrough = -1; stableSpans = []; turnParts = [:]
+                committedThrough = -1; stableSpans = []; resetTurn()
             } catch is CancellationError { return }
             catch { captureFailed(error) }
         }
