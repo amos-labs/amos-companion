@@ -150,6 +150,8 @@ final class ConversationInputFeedbackTests: XCTestCase {
     @MainActor func testRecognisedSpeechIsAcknowledgedBeforeTheNetworkReply() {
         let model = ConversationModel(api: PlatformClient(baseURL: URL(string: "https://ci.invalid")!), token: { _ in "test" })
         model.microphoneActive = true
+        XCTAssertEqual(model.word, "Checking microphone")
+        model.microphoneLevel(0)
         XCTAssertEqual(model.word, "Listening")
         model.partial = "Could you help me"
         XCTAssertEqual(model.word, "Hearing you")

@@ -1,7 +1,7 @@
 import XCTest
 @testable import AMOSMeetingCompanion
 
-@MainActor private final class ConversationTestSocket: CompanionSocket {
+@MainActor final class ConversationTestSocket: CompanionSocket {
     var statusCode: Int? = 101
     var sent: [[String: JSONValue]] = []
     var reader: CheckedContinuation<Data, Error>?
