@@ -19,7 +19,7 @@ enum RoomAudioError: LocalizedError, Equatable {
         case .unsupported: return "This iPhone doesn’t have an on-device English speech model that AMOS can use."
         case .asset: return "The on-device speech model did not download. Try again."
         case .input: return "AMOS couldn’t start the current microphone. If a headset is connected, try the iPhone microphone."
-        case .noAudio: return "No audio is reaching AMOS. Tap the microphone to try again, or switch to the iPhone microphone if you’re using a headset."
+        case .noAudio: return "This iPhone stopped sending microphone audio to AMOS. Try the microphone again. If you’re using a headset, try the iPhone’s built-in mic."
         case .recognition: return "On-device speech recognition stopped. Tap the microphone or Resume to try again."
         case .finalization: return "Speech wasn’t confirmed. Review the transcript before sending."
         }
@@ -130,6 +130,7 @@ final class RoomAudio {
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var tasks: [Task<Void, Never>] = []
     private var hasTap = false
+    private var tapID = UUID()
     private var sessionActive = false
     private var preparing = false
     private(set) var requestingPermission = false
@@ -255,21 +256,22 @@ final class RoomAudio {
         guard epoch == attempt else { throw CancellationError() }
     }
 
-    private func activateCaptureSession() throws {
+    private func activateCaptureSession(preferEchoCancellation: Bool = true) throws {
         if engine.isRunning { engine.stop() }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            // Set the optional preference before activating the I/O route.
+            // The recovery path asks for regular microphone input.
+            if session.isEchoCancelledInputAvailable || session.prefersEchoCancelledInput {
+                do { try session.setPrefersEchoCancelledInput(preferEchoCancellation) }
+                catch { report(error, stage: "echo cancellation preference") }
+            }
             try session.setActive(true)
             sessionActive = true
         } catch {
             report(error, stage: "microphone route")
             throw RoomAudioError.input
-        }
-        // Echo cancellation is optional on some routes.
-        if session.isEchoCancelledInputAvailable {
-            do { try session.setPrefersEchoCancelledInput(true) }
-            catch { report(error, stage: "echo cancellation preference") }
         }
         echoCancelled = session.isEchoCancelledInputEnabled
     }
@@ -298,7 +300,7 @@ final class RoomAudio {
         }
     }
 
-    func startCapture() throws {
+    func startCapture(allowStartupRetry: Bool = true) throws {
         guard !capturing, let analyzer, let transcriber, let analyzerFormat else { throw RoomAudioError.input }
         let currentEpoch = UUID(); epoch = currentEpoch
         let clock = SpeechInputClock(sampleRate: Int64(analyzerFormat.sampleRate))
@@ -306,23 +308,6 @@ final class RoomAudio {
         finalizedTranscriptThroughMS = -1
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         self.continuation = continuation
-        let native = engine.inputNode.outputFormat(forBus: 0)
-        guard native.sampleRate > 0, native.channelCount > 0,
-              let bridge = AnalyzerInputBridge(source: native, destination: analyzerFormat, continuation: continuation, clock: clock,
-            onLevel: { [weak self] level in
-                Task { @MainActor in
-                    guard let self, self.epoch == currentEpoch else { return }
-                    self.onLevel?(level)
-                }
-            }, onFailure: { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.epoch == currentEpoch else { return }
-                    self.onFailure?(RoomAudioError.input)
-                }
-            }) else {
-            stop()
-            throw RoomAudioError.input
-        }
         tasks.append(Task { [weak self] in
             do {
                 switch transcriber {
@@ -359,27 +344,87 @@ final class RoomAudio {
             do { try await analyzer.start(inputSequence: stream) }
             catch { self?.captureFailed(error, attempt: currentEpoch) }
         })
+        do {
+            try startInputEngine(format: analyzerFormat, clock: clock, continuation: continuation)
+            capturing = true
+        } catch {
+            report(error, stage: "capture engine")
+            stop()
+            throw RoomAudioError.input
+        }
+
         tasks.append(Task { [weak self] in
-            var progress = MicrophoneAudioProgress()
+            var progress = MicrophoneAudioProgress(allowStartupRetry: allowStartupRetry)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.epoch == currentEpoch, self.capturing else { return }
-                if progress.stalled(at: clock.milliseconds) {
+                switch progress.check(position: clock.milliseconds) {
+                case .wait:
+                    continue
+                case .restartInput:
+                    do { try self.restartInputIfSilent(format: analyzerFormat, clock: clock, continuation: continuation) }
+                    catch {
+                        self.report(error, stage: "restart microphone input")
+                        self.onFailure?(RoomAudioError.noAudio)
+                        return
+                    }
+                case .fail:
                     self.report(RoomAudioError.noAudio, stage: "capture progress")
                     self.onFailure?(RoomAudioError.noAudio)
                     return
                 }
             }
         })
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in bridge.feed(buffer) }
+    }
+
+    private func startInputEngine(format: AVAudioFormat, clock: SpeechInputClock,
+                                  continuation: AsyncStream<AnalyzerInput>.Continuation) throws {
+        let inputNode = engine.inputNode
+        let native = inputNode.outputFormat(forBus: 0)
+        let currentTap = UUID()
+        tapID = currentTap
+        guard native.sampleRate > 0, native.channelCount > 0,
+              let bridge = AnalyzerInputBridge(source: native, destination: format, continuation: continuation, clock: clock,
+                onLevel: { [weak self] level in
+                    Task { @MainActor in
+                        guard let self, self.tapID == currentTap, self.capturing else { return }
+                        self.onLevel?(level)
+                    }
+                }, onFailure: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.tapID == currentTap, self.capturing else { return }
+                        self.onFailure?(RoomAudioError.input)
+                    }
+                }) else { throw RoomAudioError.input }
+
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in bridge.feed(buffer) }
         hasTap = true
-        do {
-            engine.prepare(); try engine.start(); capturing = true
-        } catch {
-            report(error, stage: "capture engine")
-            stop()
-            throw RoomAudioError.input
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func restartInputIfSilent(format: AVAudioFormat, clock: SpeechInputClock,
+                                      continuation: AsyncStream<AnalyzerInput>.Continuation) throws {
+        // A first buffer may have arrived since the watchdog last read the clock.
+        guard clock.milliseconds == 0 else { return }
+        stopInputEngine()
+        engine.reset()
+        let session = AVAudioSession.sharedInstance()
+        if sessionActive {
+            try session.setActive(false)
+            sessionActive = false
         }
+        try activateCaptureSession(preferEchoCancellation: false)
+        try startInputEngine(format: format, clock: clock, continuation: continuation)
+    }
+
+    private func stopInputEngine() {
+        tapID = UUID()
+        if hasTap {
+            engine.inputNode.removeTap(onBus: 0)
+            hasTap = false
+        }
+        engine.stop()
     }
 
     private func accept(_ result: any SpeechModuleResult, text: String, clock: SpeechInputClock) {
@@ -411,10 +456,9 @@ final class RoomAudio {
     func stop() {
         epoch = UUID()
         preparing = false; requestingPermission = false; echoCancelled = false
-        if hasTap { engine.inputNode.removeTap(onBus: 0); hasTap = false }
         capturing = false
+        stopInputEngine()
         onLevel?(0)
-        engine.stop()
         continuation?.finish(); continuation = nil
         tasks.forEach { $0.cancel() }; tasks = []
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }

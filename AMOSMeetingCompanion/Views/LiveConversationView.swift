@@ -228,7 +228,14 @@ struct LiveConversationView: View {
                 .fullScreenCover(isPresented: $showDisplay) { if let card = model.presentation.card { ConversationDisplayView(card: card) } }
                 .alert("AMOS", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
                     Button("OK", role: .cancel) { model.error = nil }
-                    Button("Account") { model.error = nil; parent.destination = .account }
+                    if model.canRetryMicrophone {
+                        Button("Retry microphone") {
+                            parent.prepareConversation()
+                            Task { await model.toggleMicrophone() }
+                        }
+                    } else {
+                        Button("Account") { model.error = nil; parent.destination = .account }
+                    }
                 } message: { Text(model.error ?? "") }
         }
     }

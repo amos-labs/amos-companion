@@ -87,13 +87,60 @@ final class MicrophoneReliabilityTests: XCTestCase {
     func testCaptureWatchdogDistinguishesSilenceFromAStoppedAudioStream() {
         var progress = MicrophoneAudioProgress()
         // Even a silent buffer contributes samples to the clock.
-        for position in 1...10 { XCTAssertFalse(progress.stalled(at: position * 1000)) }
-        XCTAssertFalse(progress.stalled(at: 10_000))
-        XCTAssertFalse(progress.stalled(at: 10_000))
-        XCTAssertFalse(progress.stalled(at: 11_000))
-        XCTAssertFalse(progress.stalled(at: 11_000))
-        XCTAssertFalse(progress.stalled(at: 11_000))
-        XCTAssertTrue(progress.stalled(at: 11_000))
+        for position in 1...10 { XCTAssertEqual(progress.check(position: position * 1000), .wait) }
+        XCTAssertEqual(progress.check(position: 10_000), .wait)
+        XCTAssertEqual(progress.check(position: 10_000), .wait)
+        XCTAssertEqual(progress.check(position: 11_000), .wait)
+        XCTAssertEqual(progress.check(position: 11_000), .wait)
+        XCTAssertEqual(progress.check(position: 11_000), .wait)
+        XCTAssertEqual(progress.check(position: 11_000), .fail)
+    }
+
+    func testMissingStartupSamplesGetExactlyOneRestartThenReportFailure() {
+        var progress = MicrophoneAudioProgress()
+        for expected in [MicrophoneAudioProgress.Action.wait, .wait, .restartInput, .wait, .wait, .fail] {
+            XCTAssertEqual(progress.check(position: 0), expected)
+        }
+        XCTAssertEqual(progress.check(position: 0), .fail)
+    }
+
+    func testSamplesAfterStartupRetryKeepListening() {
+        var progress = MicrophoneAudioProgress()
+        for _ in 0..<3 { _ = progress.check(position: 0) }
+        for position in 1...10 { XCTAssertEqual(progress.check(position: position * 1000), .wait) }
+    }
+
+    func testWorkerReviewCaptureDoesNotRestartAutomatically() {
+        var progress = MicrophoneAudioProgress(allowStartupRetry: false)
+        XCTAssertEqual(progress.check(position: 0), .wait)
+        XCTAssertEqual(progress.check(position: 0), .wait)
+        XCTAssertEqual(progress.check(position: 0), .fail)
+    }
+
+    @MainActor func testTwoConnectedConversationsKeepSeparateCaptureAndDelivery() async throws {
+        let first = try await connect()
+        defer { first.close() }
+        let second = try await connect()
+        defer { second.close() }
+
+        first.model.microphoneFailed(RoomAudioError.noAudio)
+        XCTAssertFalse(first.model.microphoneActive)
+        XCTAssertTrue(first.model.canRetryMicrophone)
+        XCTAssertTrue(second.model.microphoneActive)
+        XCTAssertNil(second.model.error)
+
+        second.model.transcribed(.init(text: "Question from the second tester", startMS: 0, endMS: 1200, isFinal: true))
+        await second.model.submitVoiceTurn()
+        XCTAssertEqual(texts(second.socket), ["Question from the second tester"])
+        XCTAssertTrue(texts(first.socket).isEmpty)
+
+        first.model.error = nil
+        XCTAssertFalse(first.model.canRetryMicrophone)
+        first.model.microphoneActive = true
+        first.model.transcribed(.init(text: "Question after retry", startMS: 0, endMS: 1000, isFinal: true))
+        await first.model.submitVoiceTurn()
+        XCTAssertEqual(texts(first.socket), ["Question after retry"])
+        XCTAssertEqual(texts(second.socket), ["Question from the second tester"])
     }
 
     @MainActor func testFinalizationReturnsOnTimeEvenWhenAnalyzerDoesNotAndDoesNotOverlapFlushes() async {
