@@ -40,7 +40,9 @@ final class AnalyzerInputBridge: @unchecked Sendable {
     init?(source: AVAudioFormat, destination: AVAudioFormat,
           continuation: AsyncStream<AnalyzerInput>.Continuation, clock: SpeechInputClock,
           onLevel: @escaping @Sendable (Double) -> Void, onFailure: @escaping @Sendable () -> Void) {
-        guard let converter = AVAudioConverter(from: source, to: destination) else { return nil }
+        // AnalyzerInput on iOS 27 traps if the buffer isn't signed 16-bit PCM.
+        guard destination.commonFormat == .pcmFormatInt16,
+              let converter = AVAudioConverter(from: source, to: destination) else { return nil }
         self.converter = converter; self.format = destination; self.continuation = continuation
         self.source = source
         self.onLevel = onLevel
@@ -227,7 +229,10 @@ final class RoomAudio {
                 try await installation.downloadAndInstall()
             }
             try checkPreparation(attempt)
-            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+            let preferred = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                          channels: 1, interleaved: true)
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules, considering: preferred),
+                  format.commonFormat == .pcmFormatInt16 else {
                 throw RoomAudioError.asset
             }
             try checkPreparation(attempt)

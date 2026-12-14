@@ -42,12 +42,13 @@ final class MicrophoneReliabilityTests: XCTestCase {
     func testRouteFormatChangeReportsFailureOnlyOnce() throws {
         let expected = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
         let headset = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let output = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true))
         let (_, sink) = AsyncStream<AnalyzerInput>.makeStream()
         let failure = expectation(description: "Audio route format changed")
         failure.assertForOverFulfill = true
         let clock = SpeechInputClock(sampleRate: 16_000)
         let bridge = try XCTUnwrap(AnalyzerInputBridge(
-            source: expected, destination: headset, continuation: sink, clock: clock,
+            source: expected, destination: output, continuation: sink, clock: clock,
             onLevel: { _ in XCTFail("Unusable audio must not show that the microphone is working") },
             onFailure: { failure.fulfill() }
         ))
@@ -59,19 +60,28 @@ final class MicrophoneReliabilityTests: XCTestCase {
 
     func testAnOverloadedAnalyzerReportsLostAudioInsteadOfDroppingWordsSilently() throws {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let output = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true))
         let (stream, sink) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let failure = expectation(description: "Analyzer queue overflow")
         failure.assertForOverFulfill = true
         let bridge = try XCTUnwrap(AnalyzerInputBridge(
-            source: format, destination: format, continuation: sink, clock: SpeechInputClock(sampleRate: 16_000),
+            source: format, destination: output, continuation: sink, clock: SpeechInputClock(sampleRate: 16_000),
             onLevel: { _ in }, onFailure: { failure.fulfill() }
         ))
+        let buffer = try makeBuffer(format: format, frames: 1600)
         withExtendedLifetime(stream) {
-            for _ in 0..<4 {
-                bridge.feed(try! makeBuffer(format: format, frames: 1600))
-            }
+            for _ in 0..<4 { bridge.feed(buffer) }
         }
         wait(for: [failure], timeout: 0.5)
+    }
+
+    func testFloatingPointOutputIsRejectedBeforeReachingSpeechFramework() throws {
+        let floating = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let (_, sink) = AsyncStream<AnalyzerInput>.makeStream()
+        XCTAssertNil(AnalyzerInputBridge(
+            source: floating, destination: floating, continuation: sink, clock: SpeechInputClock(sampleRate: 16_000),
+            onLevel: { _ in }, onFailure: { XCTFail("An unsupported format must be rejected before capture starts") }
+        ))
     }
 
     func testCaptureWatchdogDistinguishesSilenceFromAStoppedAudioStream() {
