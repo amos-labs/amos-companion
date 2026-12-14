@@ -2,17 +2,31 @@ import Foundation
 
 /// Silence still advances the audio clock. A stopped tap or converter does not.
 struct MicrophoneAudioProgress {
+    enum Action: Equatable { case wait, restartInput, fail }
+
+    let allowStartupRetry: Bool
     private var lastPosition = 0
     private var samplesWithoutProgress = 0
+    private var retried = false
 
-    mutating func stalled(at position: Int) -> Bool {
+    init(allowStartupRetry: Bool = true) {
+        self.allowStartupRetry = allowStartupRetry
+    }
+
+    mutating func check(position: Int) -> Action {
         if position > lastPosition {
             lastPosition = position
             samplesWithoutProgress = 0
-        } else {
-            samplesWithoutProgress += 1
+            return .wait
         }
-        return samplesWithoutProgress >= 3
+        samplesWithoutProgress += 1
+        guard samplesWithoutProgress >= 3 else { return .wait }
+        // Once words could have been captured, ending the run is safer than
+        // silently stitching together a turn across a missing audio interval.
+        guard allowStartupRetry, lastPosition == 0, !retried else { return .fail }
+        retried = true
+        samplesWithoutProgress = 0
+        return .restartInput
     }
 }
 

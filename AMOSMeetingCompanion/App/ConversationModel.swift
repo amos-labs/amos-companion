@@ -16,7 +16,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var level: Double = 0
     var partial = ""
     var presentation = PresentationState()
-    var error: String?
+    var error: String? { didSet { canRetryMicrophone = false } }
+    private(set) var canRetryMicrophone = false
     var transferBusy = false
     var shareURL: URL?
     var onDecisionChanged: (() -> Void)?
@@ -103,10 +104,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         audio.onLevel = { [weak self] level in self?.microphoneLevel(level) }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] active in self?.voiceActivity(active) }
-        audio.onFailure = { [weak self] error in
-            self?.pauseMicrophone()
-            self?.error = (error as? RoomAudioError)?.errorDescription ?? RoomAudioError.recognition.errorDescription
-        }
+        audio.onFailure = { [weak self] error in self?.microphoneFailed(error) }
         playback.onLevel = { [weak self] in self?.level = $0 }
         playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
         playback.onStarted = { [weak self] in
@@ -361,7 +359,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         audio.stop()
         try await audio.prepare()
         guard epoch == currentEpoch, connected || workerReady != nil else { throw CancellationError() }
-        try audio.startCapture()
+        try audio.startCapture(allowStartupRetry: workerReady == nil)
         captureID = UUID()
         receivingMicAudio = false
         microphoneActive = true
@@ -372,6 +370,16 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         startupDiagnostic("AMOS conversation microphone: active")
         #endif
     }
+    func microphoneFailed(_ failure: Error) {
+        let cancelled = workerCancelled
+        cancelWorkerDecisionReadback()
+        cancelled?()
+        pauseMicrophone()
+        let problem = (failure as? RoomAudioError) ?? .recognition
+        error = problem.errorDescription
+        canRetryMicrophone = cancelled == nil && (problem == .noAudio || problem == .input || problem == .recognition)
+    }
+
     func handleInterruption() { stopReply(); pauseMicrophone() }
     func pauseMicrophone() {
         captureID = UUID()
