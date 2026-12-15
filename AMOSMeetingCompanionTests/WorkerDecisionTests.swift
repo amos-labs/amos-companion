@@ -150,6 +150,54 @@ final class WorkerDecisionTests: XCTestCase {
         worker.disable(); XCTAssertNil(keys.material); XCTAssertFalse(worker.handsFree)
         continuity.configure(account:nil)
     }
+    @MainActor func testSilentChoiceRequiresPrimaryAuthenticationAndOmitsVoiceKey() async throws {
+        let fixture = ContinuityFixture(), decision = fixture.decision()
+        let directory = URL.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { ContinuityHTTPRegistry.shared.remove(fixture.host); try? FileManager.default.removeItem(at:directory) }
+        let prefix = "/api/v1/worker-decisions/\(decision.id.uuidString.lowercased())"
+        let card = try JSONSerialization.jsonObject(with:fixture.decisionData(decision))
+        let challenge = challenge(fixture,decision:decision,choice:"declined")
+        let api = fixture.client { request in
+            switch request.url?.path {
+            case "/api/v1/continuity/identity": return .init(data:fixture.identity)
+            case "/api/v1/continuity/events": return .init(data:fixture.page([]))
+            case "/api/v1/continuity/jobs": return .init(data:fixture.json(["jobs":[]]))
+            case "/api/v1/worker-decisions": return .init(data:fixture.json(["decisions":[card]]))
+            case prefix+"/challenge": return .init(data:fixture.json(["message":challenge.message,"challenge":challenge.challenge,"until":challenge.until]))
+            case prefix+"/choice": return .init(data:fixture.json(["action_id":decision.id.uuidString,"status":"declined"]))
+            default: return .init(status:404,data:Data())
+            }
+        }
+        let continuity = ContinuityModel(api:api,token:{ _ in "fixture" },store:try ContinuityStore(directory:directory),preferences:UserDefaults(suiteName:UUID().uuidString)!,monitorNetwork:false,deviceID:fixture.device)
+        continuity.configure(account:fixture.account); continuity.setEnabled(true); await continuity.refresh()
+        let key = Curve25519.Signing.PrivateKey()
+        var cancelAuthentication = true
+        let model = WorkerDecisionModel(continuity:continuity,api:api,token:{ _ in "fixture" },keys:MemoryWorkerKeys(),decisionSigner:{ message,keyID,_ in
+            XCTAssertEqual(message,challenge.message); XCTAssertEqual(keyID,"primary-key")
+            if cancelAuthentication { throw APIError(status:Int(errSecUserCanceled),code:"approval_cancelled") }
+            continuity.requireCatchup()  // Face ID can return through the foreground recheck.
+            return base64URL(try key.signature(for:Data(message.utf8)))
+        })
+        model.primaryKeyID = { "primary-key" }
+        model.announce = { _ in XCTFail("Silent decisions must not speak a receipt") }
+        XCTAssertTrue(model.canDecideSilently(decision)); XCTAssertFalse(model.handsFree)
+        await model.decideSilently(decision,approve:false)
+        XCTAssertEqual(model.notice,"Authentication was not completed. No decision was sent.")
+        XCTAssertFalse(ContinuityHTTPRegistry.shared.requests(fixture.host).contains { $0.url?.path == prefix+"/choice" })
+        cancelAuthentication = false
+        await model.decideSilently(decision,approve:false)
+        let requests = ContinuityHTTPRegistry.shared.requests(fixture.host).filter { $0.url?.path == prefix+"/choice" }
+        XCTAssertEqual(requests.count,1)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with:XCTUnwrap(requests.first?.httpBody)) as? [String:Any])
+        let signature = try XCTUnwrap(payload["signature"] as? String)
+            .replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")
+        let padded = signature + String(repeating:"=",count:(4-signature.count%4)%4)
+        XCTAssertTrue(try key.publicKey.isValidSignature(XCTUnwrap(Data(base64Encoded:padded)),for:Data(challenge.message.utf8)))
+        XCTAssertEqual(payload["choice"] as? String,"declined")
+        XCTAssertEqual(payload["binding"] as? String,decision.spec.binding)
+        XCTAssertNil(payload["voice_key"])
+        XCTAssertEqual(model.notice,"Declined")
+    }
     func testReceiptLabelsNeverCallAnApprovalACompletedCheck() {
         XCTAssertEqual(WorkerDecisionStatus.label("approved"),"Approved — waiting for workstation")
         XCTAssertEqual(WorkerDecisionStatus.label("result_verified"),"Approved checks passed")

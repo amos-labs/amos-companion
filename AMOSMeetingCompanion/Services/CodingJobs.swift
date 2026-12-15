@@ -25,8 +25,8 @@ struct CodingJobReview: Decodable, Identifiable, Sendable {
 
 private func codingProviderLabel(_ provider: String) -> String {
     switch provider {
-    case "amos-local": "Home Qwen"
-    case "amos-qwen": "AMOS Intelligence"
+    case "amos-local": "Local AMOS Lintel"
+    case "amos-qwen", "amos-owned": "AMOS Lintel"
     default: provider
     }
 }

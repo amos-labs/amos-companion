@@ -14,9 +14,11 @@ struct LiveConversationView: View {
     @State private var amendedID: UUID?
     @State private var forgetting: ContinuityEvent?
     private var shared: Bool { parent.continuity.enabled && parent.continuity.stream != .private }
-    private var hiddenShared: Bool { shared && !parent.continuity.ready }
+    private var hiddenShared: Bool { shared && !parent.continuity.ready && parent.continuity.rows.isEmpty }
     private var displayMessages: [ConversationMessage] {
-        shared ? model.state.messages.filter { $0.role == "assistant" && $0.status == "streaming" } : model.state.messages
+        guard shared else { return model.state.messages }
+        guard parent.continuity.ready else { return [] }
+        return model.state.messages.filter { $0.role == "assistant" && $0.status == "streaming" }
     }
     private var canInput: Bool { parent.continuity.canInput && (!model.privateMode || model.privateAvailable) }
     private var voiceControls: some View {
@@ -39,6 +41,8 @@ struct LiveConversationView: View {
                 .accessibilityLabel("Attach a file, up to 10 MB").disabled(model.state.isBusy || model.transferBusy || !canInput || model.privateMode)
         }.padding(.horizontal, 20)
     }
+    private static let importTypes: [UTType] = [.pdf, .image, .plainText, .commaSeparatedText, .html] +
+        ["xls", "ods", "docx", "xlsx"].compactMap { UTType(filenameExtension: $0) }
 
     var body: some View {
         NavigationStack {
@@ -68,7 +72,7 @@ struct LiveConversationView: View {
                         Spacer()
                         if parent.continuity.stream != .private {
                             Picker("Model",selection:Binding(get:{ parent.continuity.model },set:{ parent.continuity.select(model:$0) })) {
-                                Text("Included").tag(ContinuityModelChoice.included)
+                                Text("AMOS Lintel").tag(ContinuityModelChoice.included)
                                 Text("Frontier").tag(ContinuityModelChoice.frontier)
                             }.pickerStyle(.menu).disabled(model.state.isBusy).accessibilityIdentifier("continuityModel")
                         }
@@ -80,6 +84,14 @@ struct LiveConversationView: View {
                     if model.privateMode {
                         Text(model.privateAvailable ? "Private stays on this iPhone. Company history and workers are not included." : "Private needs Apple Intelligence and its on-device model. Nothing will be uploaded.")
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal,20)
+                    }
+                }
+                if shared && !hiddenShared && !parent.continuity.ready {
+                    if parent.continuity.syncing {
+                        ProgressView("Syncing shared history…").font(.footnote)
+                    } else {
+                        Button("Retry shared history sync") { Task { await parent.refreshDecisions() } }
+                            .font(.footnote)
                     }
                 }
                 ScrollViewReader { proxy in
@@ -94,19 +106,21 @@ struct LiveConversationView: View {
                                 }.padding(16)
                             } else {
                             if shared {
-                                if parent.continuity.rows.count >= 500 { Button("Load earlier messages") { parent.continuity.loadEarlier() } }
+                                if parent.continuity.ready && parent.continuity.rows.count >= 500 { Button("Load earlier messages") { parent.continuity.loadEarlier() } }
                                 ForEach(parent.continuity.rows) { row in
                                     VStack(alignment:.leading,spacing:8) {
                                         ContinuityMessageView(event:row.event,device:parent.continuity.deviceID)
-                                        if row.event.kind == "user", let prior = row.event.supersedes {
+                                        if parent.continuity.ready, row.event.kind == "user", let prior = row.event.supersedes {
                                             Button("Amends earlier message",systemImage:"arrow.uturn.backward") {
                                                 if parent.continuity.rows.contains(where:{ $0.id == prior }) { proxy.scrollTo(prior,anchor:.center) }
                                                 else { amendedID = prior }
                                             }.font(.caption)
                                         }
-                                    }.id(row.id).contextMenu { Button("Forget Message",role:.destructive) { forgetting = row.event } }
+                                    }.id(row.id).contextMenu {
+                                        if parent.continuity.ready { Button("Forget Message",role:.destructive) { forgetting = row.event } }
+                                    }
                                 }
-                                ForEach(model.state.messages.filter { $0.role == "user" && $0.status == "not confirmed" }) { message in
+                                ForEach(parent.continuity.ready ? model.state.messages.filter { $0.role == "user" && $0.status == "not confirmed" } : []) { message in
                                     VStack(alignment:.leading,spacing:8) {
                                         Text("Delivery was not confirmed. Check shared history before sending again.").font(.footnote)
                                         Button("Keep the message in my draft") { parent.messageDraft = message.text }
@@ -134,50 +148,55 @@ struct LiveConversationView: View {
                                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(message.role == "user" ? AmosTheme.surface : .clear, in: RoundedRectangle(cornerRadius: 18))
                             }
-                            if let activity = model.state.activity { Label(activity, systemImage: "sparkle").foregroundStyle(AmosTheme.mint) }
-                            if let question = model.state.question {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text(question.text).font(.headline)
-                                    ForEach(question.options, id: \.self) { option in
-                                        Button(option) { Task { await model.send(option) } }.buttonStyle(.bordered).disabled(model.state.isBusy)
+                            if !shared || parent.continuity.ready {
+                                if let activity = model.state.activity { Label(activity, systemImage: "sparkle").foregroundStyle(AmosTheme.mint) }
+                                if let question = model.state.question {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text(question.text).font(.headline)
+                                        ForEach(question.options, id: \.self) { option in
+                                            Button(option) { Task { await model.send(option) } }.buttonStyle(.bordered).disabled(model.state.isBusy)
+                                        }
                                     }
                                 }
-                            }
-                            if let approval = model.state.approval {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Label("Decision needed", systemImage: "checkmark.shield").font(.headline)
-                                    Text(approval.sentence)
-                                    if model.nativeApprovalsAvailable {
-                                        HStack {
-                                            Button("Yes") { decide(true) }.buttonStyle(.borderedProminent)
-                                            Button("No") { decide(false) }.buttonStyle(.bordered)
-                                        }.disabled(deciding)
-                                        Text("Face ID or your passcode confirms this decision.").font(.footnote).foregroundStyle(.secondary)
-                                    } else {
-                                        Text("Use Sign in with AMOS to enable native decisions, or review this decision on the web.").font(.footnote)
-                                        Link("Open secure review", destination: model.api.baseURL.appending(path: "approvals/\(approval.id)"))
-                                    }
-                                }.padding(18).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 18))
-                            }
-                            if let card = model.presentation.card {
-                                Button { showDisplay = true } label: { Label(card.title, systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.bordered)
-                            }
-                            ForEach(model.state.files) { file in
-                                HStack {
-                                    Label(file.name, systemImage: "paperclip")
-                                    Spacer()
-                                    if file.downloadPath != nil { Button("Share") { Task { await model.download(file) } }.disabled(model.transferBusy) }
+                                if let approval = model.state.approval {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        Label("Decision needed", systemImage: "checkmark.shield").font(.headline)
+                                        Text(approval.sentence)
+                                        if model.nativeApprovalsAvailable {
+                                            HStack {
+                                                Button("Yes") { decide(true) }.buttonStyle(.borderedProminent)
+                                                Button("No") { decide(false) }.buttonStyle(.bordered)
+                                            }.disabled(deciding)
+                                            Text("Face ID or your passcode confirms this decision.").font(.footnote).foregroundStyle(.secondary)
+                                            if model.microphoneActive {
+                                                Text("Say “approve decision” or “decline decision.”").font(.footnote).foregroundStyle(.secondary)
+                                            }
+                                        } else {
+                                            Text("Use Sign in with AMOS to enable native decisions, or review this decision on the web.").font(.footnote)
+                                            Link("Open secure review", destination: model.api.baseURL.appending(path: "approvals/\(approval.id)"))
+                                        }
+                                    }.padding(18).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 18))
                                 }
+                                if let card = model.presentation.card {
+                                    Button { showDisplay = true } label: { Label(card.title, systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.bordered)
+                                }
+                                ForEach(model.state.files) { file in
+                                    HStack {
+                                        Label(file.name, systemImage: "paperclip")
+                                        Spacer()
+                                        if file.downloadPath != nil { Button("Share") { Task { await model.download(file) } }.disabled(model.transferBusy) }
+                                    }
+                                }
+                                ForEach(model.state.work) { work in
+                                    NavigationLink {
+                                        WorkItemView(item: .init(resourceKind: "mission", resourceID: work.id, workflowKey: "", name: work.title, status: work.status, requiresWorkflowReview: nil))
+                                    } label: {
+                                        VStack(alignment: .leading) { Text(work.title).font(.headline); Text(work.sentence).foregroundStyle(.secondary) }
+                                            .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                                    }.buttonStyle(.plain)
+                                }
+                                if let notice = model.state.notice { Text(notice).font(.footnote).foregroundStyle(AmosTheme.secondary) }
                             }
-                            ForEach(model.state.work) { work in
-                                NavigationLink {
-                                    WorkItemView(item: .init(resourceKind: "mission", resourceID: work.id, workflowKey: "", name: work.title, status: work.status, requiresWorkflowReview: nil))
-                                } label: {
-                                    VStack(alignment: .leading) { Text(work.title).font(.headline); Text(work.sentence).foregroundStyle(.secondary) }
-                                        .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-                                }.buttonStyle(.plain)
-                            }
-                            if let notice = model.state.notice { Text(notice).font(.footnote).foregroundStyle(AmosTheme.secondary) }
                             }
                             Color.clear.frame(height: 1).id("bottom")
                         }.padding(20)
@@ -219,7 +238,7 @@ struct LiveConversationView: View {
                     Button("Forget Message",role:.destructive) { if let event = forgetting { Task { await parent.continuity.forget(event) } }; forgetting = nil }
                     Button("Cancel",role:.cancel) { forgetting = nil }
                 } message: { Text("This removes the message from shared history and search. Clear Context keeps history instead.") }
-                .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf,.image,.plainText,.commaSeparatedText,.html,UTType(filenameExtension: "xls")!,UTType(filenameExtension: "ods")!, UTType(filenameExtension: "docx")!, UTType(filenameExtension: "xlsx")!]) { result in
+                .fileImporter(isPresented: $showImporter, allowedContentTypes: Self.importTypes) { result in
                     if case .success(let url) = result, importScope == model.scopeVersion { Task { await model.attach(url) } }
                 }
                 .onChange(of: model.presentation.card?.id) { _, id in if id == nil { showDisplay = false } }

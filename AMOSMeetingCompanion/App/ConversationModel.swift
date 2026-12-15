@@ -26,6 +26,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var onLinkedConnectionLost: (() -> Void)?
     var onAuthorizationFailure: (() -> Void)?
     var beforeInput: (() async -> Bool)?
+    var speechTerms: (() -> [String])?
     var onWorkerChoice: ((String) -> Bool)?
     private(set) var continuityLink: ContinuityLink?
     private(set) var managedContinuity = false
@@ -355,10 +356,15 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
 
     private func enableMicrophone() async throws {
         let currentEpoch = epoch
+        let capture = captureID
         if speaking || preparingVoice { stopReply() }
         audio.stop()
         try await audio.prepare()
-        guard epoch == currentEpoch, connected || workerReady != nil else { throw CancellationError() }
+        let amosTerms = ["AMOS", "Lintel", "Omarchy", "Continuity", "Plumbline", "Nuvola", "TCOLE"]
+        let scopedTerms = privateMode ? [] : speechTerms?() ?? []
+        var seen = Set<String>()
+        await audio.setTerms((amosTerms + scopedTerms).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted })
+        guard epoch == currentEpoch, captureID == capture, connected || workerReady != nil else { throw CancellationError() }
         try audio.startCapture(allowStartupRetry: workerReady == nil)
         captureID = UUID()
         receivingMicAudio = false
@@ -521,8 +527,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         if onWorkerChoice?(text) == true { return }
         let decision = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if state.approval != nil, nativeApprovalsAvailable {
-            if ["yes", "approve", "yes approve"].contains(decision) { await decide(true); return }
-            if ["no", "deny", "decline", "not yet"].contains(decision) { await decide(false); return }
+            if decision == "approve decision" { await decide(true); return }
+            if decision == "decline decision" { await decide(false); return }
         }
         _ = await send(text, interrupting: true, authorizedCapture: capture)
     }
