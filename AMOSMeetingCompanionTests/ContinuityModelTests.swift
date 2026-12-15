@@ -2,6 +2,57 @@ import XCTest
 @testable import AMOSMeetingCompanion
 
 final class ContinuityModelTests: XCTestCase {
+    @MainActor func testOAuthDefaultRequiresVerifiedIdentityAndRespectsExplicitOptOut() async throws {
+        let fixture = ContinuityFixture(), directory = URL.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { ContinuityHTTPRegistry.shared.remove(fixture.host); try? FileManager.default.removeItem(at:directory) }
+        let api = fixture.client { _ in .init(status:404,data:Data()) }
+        let model = ContinuityModel(api:api,token:{ _ in "fixture" },store:try ContinuityStore(directory:directory),preferences:UserDefaults(suiteName:UUID().uuidString)!,monitorNetwork:false,deviceID:fixture.device)
+        model.configure(account:fixture.account)
+        await model.checkOAuthDefault()?.value
+        XCTAssertFalse(model.enabled)
+        _ = fixture.client()
+        await model.checkOAuthDefault()?.value
+        await model.refresh()
+        XCTAssertTrue(model.enabled); XCTAssertTrue(model.ready)
+        model.setEnabled(false)
+        model.configure(account:nil)
+        model.configure(account:fixture.account)
+        XCTAssertNil(model.checkOAuthDefault())
+        XCTAssertFalse(model.enabled)
+    }
+    @MainActor func testForegroundRetainsVerifiedRowsWhileBlockingInputAndRedactsRemoteRemovals() async throws {
+        let fixture = ContinuityFixture(), directory = URL.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { ContinuityHTTPRegistry.shared.remove(fixture.host); try? FileManager.default.removeItem(at:directory) }
+        let store = try ContinuityStore(directory:directory)
+        let event = fixture.event(text:"Previously verified history")
+        try store.apply(.init(more:false,events:[.init(seq:1,event:event)]),scope:fixture.scope)
+        let model = ContinuityModel(api:fixture.client(),token:{ _ in "fixture" },store:store,preferences:UserDefaults(suiteName:UUID().uuidString)!,monitorNetwork:false,deviceID:fixture.device)
+        model.configure(account:fixture.account); model.setEnabled(true); await model.refresh()
+        ContinuityHTTPRegistry.shared.set(fixture.host) { _ in .init(status:503,data:Data()) }
+        model.foreground()
+        XCTAssertFalse(model.canInput); XCTAssertTrue(model.syncing)
+        XCTAssertEqual(model.rows.map(\.id),[event.id])
+        await model.refresh()
+        XCTAssertEqual(model.rows.map(\.id),[event.id]); XCTAssertFalse(model.canInput)
+        let forget = fixture.event(text:"",kind:"forget",target:event.id)
+        ContinuityHTTPRegistry.shared.set(fixture.host) { request in
+            if request.url?.path == "/api/v1/continuity/events" { return .init(data:fixture.page([.init(seq:2,event:forget)])) }
+            return .init(status:503,data:Data())
+        }
+        await model.refresh()
+        XCTAssertTrue(model.rows.isEmpty,"Forget must hide cached text even when later sync calls fail")
+
+        let next = fixture.event(text:"Still same workspace")
+        try store.apply(.init(more:false,events:[.init(seq:3,event:next)]),scope:fixture.scope)
+        _ = fixture.client()
+        await model.refresh()
+        XCTAssertEqual(model.rows.map(\.id),[next.id])
+        ContinuityHTTPRegistry.shared.set(fixture.host) { _ in .init(status:403,data:Data()) }
+        model.foreground()
+        await model.refresh()
+        XCTAssertTrue(model.rows.isEmpty); XCTAssertTrue(model.unavailable)
+        XCTAssertFalse(model.canInput)
+    }
     @MainActor func testOfflineForgetRedactsImmediatelyAndShowsPendingDeletionUntilSync() async throws {
         let f = ContinuityFixture(), directory = URL.temporaryDirectory.appending(path:UUID().uuidString)
         defer { ContinuityHTTPRegistry.shared.remove(f.host); try? FileManager.default.removeItem(at:directory) }

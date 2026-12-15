@@ -82,8 +82,23 @@ final class ContinuityModel {
         onContext?(nil,false)
     }
     func setEnabled(_ value: Bool) {
+        applyEnabled(value)
+    }
+    @discardableResult func checkOAuthDefault() -> Task<Void,Never>? {
+        guard let account, let key = preferenceKey, preferences.object(forKey:key) == nil else { return nil }
+        let expected = epoch
+        return Task { [weak self] in
+            guard let self else { return }
+            do {
+                let identity = try await api.continuityIdentity(account:account,token:bearer(expected))
+                guard epoch == expected, preferences.object(forKey:key) == nil else { return }
+                applyEnabled(true,verifiedIdentity:identity)
+            } catch { /* Keep the preference unset if this account could not be verified. */ }
+        }
+    }
+    private func applyEnabled(_ value: Bool, verifiedIdentity: ContinuityIdentity? = nil) {
         guard let key = preferenceKey else { return }
-        saveDraft(); invalidate(); enabled = value; unavailable = false; identity = nil
+        saveDraft(); invalidate(); enabled = value; unavailable = false; identity = verifiedIdentity
         preferences.set(value,forKey:key)
         stream = .company; model = .included; sharedContext = false
         if !value { preferences.removeObject(forKey:key+"/shared-context") }
@@ -135,14 +150,14 @@ final class ContinuityModel {
     }
     func foreground(pauseConversation: Bool = true) {
         guard enabled, !unavailable, stream != .private else { return }
-        // Hide cached text before a reconnect can drain remote forget tombstones.
         requireCatchup(pauseConversation: pauseConversation)
+        syncing = true
         Task { await refresh() }
     }
     func requireCatchup(pauseConversation: Bool = true) {
         guard enabled, stream != .private else { return }
         saveDraft(); epoch = UUID(); refreshTask?.cancel(); refreshTask = nil
-        ready = false; rows = []; jobs = []; decisions = []; syncing = false
+        ready = false; jobs = []; decisions = []; syncing = false; notice = nil
         if pauseConversation { onForeground?() }
     }
     func suspend() { refreshTask?.cancel(); refreshTask = nil; syncing = false; onScopeChange?() }
@@ -213,7 +228,7 @@ final class ContinuityModel {
             guard epoch == expected, !Task.isCancelled else { return }
             if let failure = error as? APIError, [401,403].contains(failure.status) { lockScope() }
             else {
-                ready = false; rows = []; jobs = []; decisions = []; onWorkersChanged?()
+                ready = false; jobs = []; decisions = []; onWorkersChanged?()
                 notice = (error as? APIError)?.status == 404 ? "Shared conversations aren’t available on this AMOS server yet." : pendingDeletes > 0 ? "Removed on this iPhone. \(pendingDeletes) deletion\(pendingDeletes == 1 ? " is" : "s are") waiting to sync. Reconnect to remove the message across linked devices." : "Shared history could not sync. Reconnect before sending; nothing will be resent automatically."
             }
         }

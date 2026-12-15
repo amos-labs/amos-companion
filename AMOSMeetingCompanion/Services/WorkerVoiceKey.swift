@@ -114,7 +114,7 @@ struct WorkerChoiceSubmission: Encodable {
     let until: Int64
     let challenge: String
     let signature: String
-    let voice_key: WorkerVoiceCertificate
+    let voice_key: WorkerVoiceCertificate?
 }
 
 struct WorkerVoiceReview: Equatable {

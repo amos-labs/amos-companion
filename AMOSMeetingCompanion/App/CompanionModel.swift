@@ -107,6 +107,12 @@ final class CompanionModel {
         }
         workerPush.onAuthorizationFailure = { [weak shared] in shared?.lockScope() }
         conversation.beforeInput = { [weak shared] in await shared?.authorizeInput() ?? false }
+        conversation.speechTerms = { [weak self] in
+            guard let self, !self.switchingCompany else { return [] }
+            guard case .loaded(let context) = self.operatorProjection.state,
+                  context.tenantID == self.currentCompanyID else { return [self.selectedCompany] }
+            return [self.selectedCompany] + context.selectedPackages.map(\.title) + context.visibleWork.map(\.name)
+        }
         conversation.onAuthorizationFailure = { [weak shared] in shared?.lockScope() }
         conversation.onLinkedConnectionLost = { [weak shared] in shared?.requireCatchup() }
         conversation.onHistoryChanged = { [weak shared] in Task { await shared?.refresh() } }
@@ -210,6 +216,7 @@ final class CompanionModel {
         screen = .room
         conversation.configure(company: login.tenantID, user: login.userID)
         continuity.configure(account:.init(tenant:login.tenantID,user:login.userID))
+        if login.oauthClientID != nil { continuity.checkOAuthDefault() }
         conversation.nativeApprovalsAvailable = login.oauthClientID != nil && login.approvalKeyID != nil
             && ["owner", "admin"].contains(login.role)
         refreshOperatorContext()

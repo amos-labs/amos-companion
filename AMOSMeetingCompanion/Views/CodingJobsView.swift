@@ -166,10 +166,20 @@ struct WorkerDecisionCard: View {
                     Label(model.workerDecisionsModel.review?.phase == .awaiting ? "Listening for your decision" : "Reading the exact request",systemImage:"mic.fill")
                     Button("Cancel voice review",role:.cancel) { model.workerDecisionsModel.cancel() }
                 } else if row.needsReview {
+                    HStack {
+                        Button("Approve (Face ID)",systemImage:"faceid") {
+                            Task { await model.workerDecisionsModel.decideSilently(row,approve:true) }
+                        }.buttonStyle(.borderedProminent)
+                        Button("Decline",role:.destructive) {
+                            Task { await model.workerDecisionsModel.decideSilently(row,approve:false) }
+                        }.buttonStyle(.bordered)
+                    }.disabled(!model.workerDecisionsModel.canDecideSilently(row))
                     Button("Review by voice") {
                         Task { await model.workerDecisionsModel.begin(row,company:model.continuity.personal ? "Personal linked to " + model.selectedCompany : model.selectedCompany) }
                     }.disabled(!model.workerDecisionsModel.handsFree || model.workerDecisionsModel.busy || model.conversation.state.isBusy || !model.continuity.ready)
-                    if !model.workerDecisionsModel.handsFree { Text("Enable hands-free worker decisions in Account, or use the secure browser review.").font(.footnote).foregroundStyle(.secondary) }
+                    if model.workerDecisionsModel.primaryKeyID?() == nil {
+                        Text("Use Sign in with AMOS to approve or decline on this iPhone.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     Link("Review on AMOS Web",destination:model.api.baseURL.appending(path:"worker-decisions/\(row.id.uuidString.lowercased())"))
                         .simultaneousGesture(TapGesture().onEnded { model.workerDecisionsModel.cancel() })
                 }

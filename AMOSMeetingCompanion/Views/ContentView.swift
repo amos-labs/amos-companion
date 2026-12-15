@@ -48,7 +48,7 @@ struct ContentView: View {
             }
         }
         .overlay {
-            if phase != .active, model.continuity.enabled { Color.black.ignoresSafeArea().overlay(Text("AMOS").foregroundStyle(.white)) }
+            if phase == .background, model.continuity.enabled { Color.black.ignoresSafeArea().overlay(Text("AMOS").foregroundStyle(.white)) }
         }
         .task(id: "\(phase == .active)-\(model.screen == .room)-\(model.decisionInboxEnabled)-\(model.decisionRevision)") {
             guard phase == .active, model.screen == .room, model.decisionInboxEnabled else { return }
@@ -82,32 +82,34 @@ struct SignInView: View {
                     .padding(.top, 18).padding(.bottom, 38)
                 Button("Sign in with AMOS") { model.signInWithBrowser() }
                     .buttonStyle(MintButtonStyle()).disabled(model.busy).padding(.bottom, 18)
-                Text("Browser sign-in enables secure, Face ID protected approvals. Or use email below.")
+                Text("Browser sign-in enables secure approvals with Face ID or your passcode.")
                     .font(.footnote).foregroundStyle(AmosTheme.secondary).padding(.bottom, 24)
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text("Email").font(.system(size: 13, weight: .medium)).foregroundStyle(AmosTheme.secondary)
-                        TextField("you@company.com", text: $model.email)
-                            .keyboardType(.emailAddress).textContentType(.username)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($focus, equals: .email).submitLabel(.next)
-                            .onSubmit { focus = .password }
-                            .accessibilityIdentifier("emailField")
-                            .padding(18).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-                    }
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text("Password").font(.system(size: 13, weight: .medium)).foregroundStyle(AmosTheme.secondary)
-                        SecureField("Your password", text: $model.password)
-                            .textContentType(.password).focused($focus, equals: .password).submitLabel(.go)
-                            .onSubmit { model.signIn() }
-                            .accessibilityIdentifier("passwordField")
-                            .padding(18).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-                    }
+                DisclosureGroup("Sign in with email and password") {
+                    VStack(alignment: .leading, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text("Email").font(.system(size: 13, weight: .medium)).foregroundStyle(AmosTheme.secondary)
+                            TextField("you@company.com", text: $model.email)
+                                .keyboardType(.emailAddress).textContentType(.username)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($focus, equals: .email).submitLabel(.next)
+                                .onSubmit { focus = .password }
+                                .accessibilityIdentifier("emailField")
+                                .padding(18).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        }
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text("Password").font(.system(size: 13, weight: .medium)).foregroundStyle(AmosTheme.secondary)
+                            SecureField("Your password", text: $model.password)
+                                .textContentType(.password).focused($focus, equals: .password).submitLabel(.go)
+                                .onSubmit { model.signIn() }
+                                .accessibilityIdentifier("passwordField")
+                                .padding(18).background(AmosTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        }
+                        Button(model.busy ? "Signing in…" : "Sign in") { focus = nil; model.signIn() }
+                            .buttonStyle(MintButtonStyle())
+                            .disabled(model.busy)
+                            .accessibilityIdentifier("signInButton")
+                    }.padding(.top, 16)
                 }
-                Button(model.busy ? "Signing in…" : "Sign in") { focus = nil; model.signIn() }
-                    .buttonStyle(MintButtonStyle()).padding(.top, 28)
-                    .disabled(model.busy)
-                    .accessibilityIdentifier("signInButton")
                 Spacer(minLength: 40)
             }.padding(.horizontal, 30).frame(maxWidth: 510, alignment: .leading)
                 .frame(maxWidth: .infinity)

@@ -108,7 +108,7 @@ final class PlatformRequestTests: XCTestCase {
             data: Data(#"{"jobs":[{"id":"012345abcdef","title":"Fix the parser","provider":"amos-local","status":"running"}]}"#.utf8))
         let jobs = try await client(host).codingJobs(accessToken: "test-only-token")
         XCTAssertEqual(jobs.count, 1)
-        XCTAssertEqual(jobs[0].providerLabel, "Home Qwen")
+        XCTAssertEqual(jobs[0].providerLabel, "Local AMOS Lintel")
         let request = try XCTUnwrap(StubRegistry.shared.request(host: host))
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertEqual(request.url?.path, "/api/v1/coding-jobs")
@@ -123,7 +123,7 @@ final class PlatformRequestTests: XCTestCase {
         StubRegistry.shared.set(host: host, status: 200,
             data: Data(#"{"id":"012345abcdef","title":"Fix","provider":"amos-qwen","status":"completed","summary":"Checked the parser","checks":[{"command":"python -m unittest","status":"passed"}],"patch":"--- a/parser.py\n+++ b/parser.py\n+fixed"}"#.utf8))
         let job = try await client(host).codingJob(id: "012345abcdef", accessToken: "test-only-token")
-        XCTAssertEqual(job.providerLabel, "AMOS Intelligence")
+        XCTAssertEqual(job.providerLabel, "AMOS Lintel")
         XCTAssertEqual(job.checks.first?.status, "passed")
         XCTAssertEqual(job.patch, "--- a/parser.py\n+++ b/parser.py\n+fixed")
         XCTAssertEqual(StubRegistry.shared.request(host: host)?.url?.path, "/api/v1/coding-jobs/012345abcdef")
