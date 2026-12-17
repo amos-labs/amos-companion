@@ -99,6 +99,7 @@ struct SessionOrb: View {
 
 struct SessionStatusView: View {
     let session: SessionState
+    let prompt: String
     var level: Double = 0
     var body: some View {
         VStack(spacing: -4) {
@@ -108,7 +109,7 @@ struct SessionStatusView: View {
                 .tracking(-1.7).minimumScaleFactor(0.6).lineLimit(1)
                 .foregroundStyle(session.capture == .paused ? AmosTheme.orange : .white.opacity(0.95))
                 .padding(.horizontal, 22)
-            Text(session.detail)
+            Text(prompt)
                 .font(.system(size: 15)).foregroundStyle(AmosTheme.secondary)
                 .multilineTextAlignment(.center).padding(.horizontal, 28).padding(.top, 18)
         }

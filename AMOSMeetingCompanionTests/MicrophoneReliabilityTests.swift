@@ -248,6 +248,12 @@ final class MicrophoneReliabilityTests: XCTestCase {
         model.transcribed(.init(text: "Review this draft", startMS: 0, endMS: 1300, isFinal: true))
         await model.submitVoiceTurn()
         XCTAssertEqual(model.partial, "Review this draft")
+        model.error = nil
+        model.transferBusy = true
+        model.transferBusy = false
+        model.voiceActivity(false)
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(model.microphonePrompt, "Review before sending")
         XCTAssertTrue(texts(harness.socket).isEmpty)
         await model.submitVoiceTurn()
         XCTAssertEqual(texts(harness.socket), ["Review this draft"])
@@ -288,6 +294,103 @@ final class MicrophoneReliabilityTests: XCTestCase {
             }
         }
         return buffer
+    }
+
+    @MainActor func testSpeakNowRequiresFreshInputAtStartAndAfterEachReply() async throws {
+        let harness = try await connect()
+        defer { harness.close() }
+        let model = harness.model
+        XCTAssertEqual(model.microphonePrompt, "Checking microphone")
+        model.microphoneLevel(0) // A valid silent buffer counts as working capture.
+        XCTAssertEqual(model.microphonePrompt, "Speak now")
+        model.transcribed(.init(text: "What is due today?", startMS: 0, endMS: 1200, isFinal: true))
+        XCTAssertEqual(model.microphonePrompt, "Hearing you")
+        await model.submitVoiceTurn()
+        XCTAssertEqual(model.microphonePrompt, "Thinking")
+        model.state.sending = false
+        model.state.activeResponseID = "reply"
+        model.state.messages.append(.init(id: "reply", role: "assistant", text: "The proposal", status: "streaming"))
+        XCTAssertEqual(model.microphonePrompt, "Answering…")
+        model.speaking = true
+        model.state.activeResponseID = nil
+        model.microphoneLevel(0.7)
+        XCTAssertEqual(model.microphonePrompt, "Speaking")
+        model.speaking = false
+        XCTAssertFalse(model.readyToSpeak, "Playback levels cannot rearm the cue")
+        model.microphoneLevel(0)
+        XCTAssertTrue(model.readyToSpeak)
+        model.transcribed(.init(text: "And tomorrow?", startMS: 1600, endMS: 2600, isFinal: true))
+        await model.submitVoiceTurn()
+        XCTAssertEqual(texts(harness.socket), ["What is due today?", "And tomorrow?"])
+        model.state.sending = false
+        await model.toggleMicrophone()
+        XCTAssertEqual(model.microphonePrompt, "Tap to speak")
+        model.microphoneLevel(0.8)
+        XCTAssertFalse(model.readyToSpeak)
+    }
+
+    @MainActor func testNewFinalWordsDuringSyncRestartThePauseEvenWithoutSpeechDetector() async throws {
+        let harness = try await connect()
+        defer { harness.close() }
+        let model = harness.model
+        var checks = 0
+        model.beforeInput = {
+            checks += 1
+            if checks == 1 {
+                XCTAssertEqual(model.microphonePrompt, "Sending…")
+                model.transcribed(.init(text: "for Friday", startMS: 1100, endMS: 1950, isFinal: true))
+            }
+            return true
+        }
+        model.transcribed(.init(text: "Review the proposal", startMS: 0, endMS: 1000, isFinal: true))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertTrue(texts(harness.socket).isEmpty)
+        model.transcribed(.init(text: "at noon", startMS: 2000, endMS: 2700, isFinal: true))
+        try await waitForSend(harness.socket)
+        XCTAssertEqual(texts(harness.socket), ["Review the proposal for Friday at noon"])
+    }
+
+    @MainActor func testFileTransferDoesNotStrandAnAutomaticVoiceTurn() async throws {
+        let harness = try await connect()
+        defer { harness.close() }
+        let model = harness.model
+        model.microphoneLevel(0)
+        model.transferBusy = true
+        XCTAssertFalse(model.readyToSpeak)
+        model.transcribed(.init(text: "Summarize the file", startMS: 0, endMS: 1100, isFinal: true))
+        try await Task.sleep(for: .milliseconds(1250))
+        XCTAssertTrue(texts(harness.socket).isEmpty)
+        model.transferBusy = false
+        try await waitForSend(harness.socket)
+        XCTAssertEqual(texts(harness.socket), ["Summarize the file"])
+    }
+
+    @MainActor func testEditDuringSyncCancelsAutomaticSendAndReturnsRecognizedWords() async throws {
+        let harness = try await connect()
+        defer { harness.close() }
+        let model = harness.model
+        model.transcribed(.init(text: "Read that proposal", startMS: 0, endMS: 900, isFinal: true))
+        model.beforeInput = {
+            XCTAssertEqual(model.takeTranscriptForEditing(), "Read that proposal")
+            return true
+        }
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertFalse(model.microphoneActive)
+        XCTAssertNil(model.takeTranscriptForEditing())
+        XCTAssertTrue(texts(harness.socket).isEmpty)
+        model.beforeInput = nil
+        let sent = await model.send("Read the proposal")
+        XCTAssertTrue(sent)
+        XCTAssertEqual(texts(harness.socket), ["Read the proposal"])
+    }
+
+    func testFillerWordsAllowTimeToFinishTheQuestion() throws {
+        for text in ["Could you, um…", "Please check, uh", "What about erm"] {
+            var endpoint = VoiceTurnEndpoint()
+            endpoint.transcript(final: true, at: 1, endMS: 1000)
+            XCTAssertGreaterThan(try XCTUnwrap(endpoint.delay(for: text, at: 2.5)), 0)
+            XCTAssertEqual(try XCTUnwrap(endpoint.delay(for: text, at: 3.3)), 0)
+        }
     }
 
     @MainActor private func connect(_ finalize: (@MainActor (Int) async throws -> Void)? = nil) async throws

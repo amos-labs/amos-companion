@@ -36,7 +36,17 @@ final class CompanionModel {
     var busy = false
     var error: String?
     var showDemoControls = false
-    var microphoneActive = false
+    var microphoneActive = false {
+        didSet { if !microphoneActive { hasMeetingInput = false } }
+    }
+    private var hasMeetingInput = false
+    var meetingPrompt: String {
+        guard session.word == "Listening" || session.word == "Hearing you" else { return session.detail }
+        guard hasMeetingInput else { return "Checking microphone…" }
+        if !turnParts.isEmpty { return "I’ll send your question when you pause." }
+        if session.dialogue == .addressed || Date() < deadline { return "Speak now. No need to say “Hey AMOS”." }
+        return session.detail
+    }
     var receivedEvents = 0
     var sentSpans = 0
     var inputLevel: Double = 0
@@ -115,7 +125,7 @@ final class CompanionModel {
         }
         conversation.onAuthorizationFailure = { [weak shared] in shared?.lockScope() }
         conversation.onLinkedConnectionLost = { [weak shared] in shared?.requireCatchup() }
-        conversation.onHistoryChanged = { [weak shared] in Task { await shared?.refresh() } }
+        conversation.onHistoryChanged = { [weak shared] in await shared?.refresh() }
         workerDecisionsModel.primaryKeyID = { [weak self] in self?.identity?.oauthClientID != nil ? self?.identity?.approvalKeyID : nil }
         workerDecisionsModel.readback = { [weak self] text, ready, cancelled in
             guard let self else { throw CancellationError() }
@@ -148,7 +158,12 @@ final class CompanionModel {
         SessionCommands.model = self
         SessionCommands.startRouter.suspend()
         CompanionConnection.removeAbandonedOutboxes()
-        audio.onLevel = { [weak self] in self?.inputLevel = $0 }
+        audio.onLevel = { [weak self] level in
+            guard let self, self.microphoneActive else { return }
+            self.inputLevel = level
+            if !self.hasMeetingInput { self.hasMeetingInput = true }
+        }
+        audio.onInputStalled = { [weak self] in self?.hasMeetingInput = false; self?.inputLevel = 0 }
         playback.onLevel = { [weak self] in self?.outputLevel = $0 }
         playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
@@ -507,6 +522,7 @@ final class CompanionModel {
         followUp = Task {
             try? await Task.sleep(for: .seconds(followUpSeconds))
             guard !Task.isCancelled else { return }
+            deadline = .distantPast
             session.dialogue = .following
             refreshActivity()
         }
@@ -556,6 +572,7 @@ final class CompanionModel {
     }
     private func resetTurn() {
         captureID = UUID()
+        deadline = .distantPast
         commitTask?.cancel()
         turnParts.removeAll()
         turnEndpoint = VoiceTurnEndpoint()
@@ -614,7 +631,7 @@ final class CompanionModel {
         let text = turnText
         guard !text.isEmpty else { return }
         if !Self.isStop(text) && (turnEndpoint.speechActive || turnEndpoint.speechBeginnings != speechBeginnings ||
-            turnParts.values.contains(where: { !$0.isFinal && $0.endMS > through + 100 })) {
+            turnParts.values.contains(where: { $0.endMS > through + 100 })) {
             reschedule = true
             return
         }

@@ -10,9 +10,9 @@ struct ContinuityMessageView: View {
                 Spacer()
                 Text(event.device_id == device ? "This iPhone" : "Linked device").font(.caption2).foregroundStyle(.secondary)
             }
-            if event.kind == "assistant" { Text(ConversationReplyText.formatted(event.text ?? "")).textSelection(.enabled) }
+            if event.kind == "assistant" { ConversationAnswer(text: event.text ?? "") }
             else { Text(event.text ?? "").textSelection(.enabled) }
-        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+        }.padding(event.kind == "user" ? 16 : 4).frame(maxWidth:.infinity,alignment:.leading)
             .background(event.kind == "user" ? AmosTheme.surface : .clear,in:RoundedRectangle(cornerRadius:18))
     }
 }

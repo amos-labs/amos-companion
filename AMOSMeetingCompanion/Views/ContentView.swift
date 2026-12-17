@@ -219,7 +219,7 @@ struct RoomView: View {
         }
     }
     private var wordControl: some View {
-        SessionStatusView(session: model.session,
+        SessionStatusView(session: model.session, prompt: model.meetingPrompt,
                           level: model.session.dialogue == .speaking ? model.outputLevel : model.inputLevel)
         .contentShape(Rectangle())
         .onTapGesture(count: 3) {
@@ -231,7 +231,7 @@ struct RoomView: View {
             if model.session.isOpen { model.address() } else { model.start() }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(model.session.word). \(model.session.detail)")
+        .accessibilityLabel("\(model.session.word). \(model.meetingPrompt)")
         .accessibilityHint(model.session.isOpen ? "Address AMOS. During speech, stop the reply." : "Start the meeting microphone.")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("sessionWord")

@@ -10,7 +10,12 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var connected = false
     var starting = false
     var microphoneActive = false
-    var speaking = false
+    var speaking = false {
+        didSet {
+            // Require fresh input after playback. The output meter is not mic activity.
+            if speaking != oldValue { receivingMicAudio = false }
+        }
+    }
     var speechSource: String?
     var speak = true
     var level: Double = 0
@@ -18,11 +23,16 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     var presentation = PresentationState()
     var error: String? { didSet { canRetryMicrophone = false } }
     private(set) var canRetryMicrophone = false
-    var transferBusy = false
+    var transferBusy = false {
+        didSet {
+            if oldValue && !transferBusy && microphoneActive && error == nil { scheduleCommit() }
+        }
+    }
     var shareURL: URL?
     var onDecisionChanged: (() -> Void)?
     var onWorkChanged: (() -> Void)?
-    var onHistoryChanged: (() -> Void)?
+    var onHistoryChanged: (() async -> Void)?
+    private(set) var refreshingReplyID: String?
     var onLinkedConnectionLost: (() -> Void)?
     var onAuthorizationFailure: (() -> Void)?
     var beforeInput: (() async -> Bool)?
@@ -73,8 +83,26 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     private var ignoredResponses: Set<String> = []
     private var endpoint = VoiceTurnEndpoint()
     private var submittingVoice = false
+    private var requiresManualSend = false
     private var voiceRecovery = ConversationVoiceRecovery()
     var preparingVoice: Bool { voiceRecovery.waitingID != nil }
+    var readyToSpeak: Bool {
+        microphoneActive && receivingMicAudio && !starting && !microphoneStarting &&
+        !speaking && !preparingVoice && !state.isBusy && !submittingVoice &&
+        !transferBusy && partial.isEmpty && workerReadback == nil && !awaitingWorkerChoice &&
+        (connection == nil || connected) && error == nil
+    }
+    var microphonePrompt: String {
+        if readyToSpeak { return "Speak now" }
+        if requiresManualSend && !partial.isEmpty { return "Review before sending" }
+        if submittingVoice && !partial.isEmpty && !endpoint.speechActive { return "Sending…" }
+        if transferBusy && microphoneActive && !speaking { return "Transferring file…" }
+        if word == "Ready" { return "Tap to speak" }
+        if word == "Listening" { return "Checking microphone" }
+        if word == "Thinking", let id = state.activeResponseID,
+           state.messages.last(where: { $0.id == id })?.text.isEmpty == false { return "Answering…" }
+        return word
+    }
     var word: String {
         if workerReadback != nil { return "Reviewing decision" }
         if awaitingWorkerChoice { return "Listening for your decision" }
@@ -103,6 +131,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         super.init()
         localVoice.delegate = self
         audio.onLevel = { [weak self] level in self?.microphoneLevel(level) }
+        audio.onInputStalled = { [weak self] in self?.receivingMicAudio = false; self?.level = 0 }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] active in self?.voiceActivity(active) }
         audio.onFailure = { [weak self] error in self?.microphoneFailed(error) }
@@ -174,6 +203,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
     func disconnect(clearSaved: Bool = false) {
         cancelWorkerDecisionReadback(); privateTask?.cancel(); privateTask = nil; privateEngine.reset()
+        refreshingReplyID = nil
         epoch = UUID(); interruptionTask?.cancel(); interruptionTask = nil; connection?.close(); connection = nil; connected = false; starting = false; transferBusy = false; approvalBusy = false
         pauseMicrophone(); stopLocalAudio(); presentation.hide(); shareURL = nil
         voiceRecovery = ConversationVoiceRecovery()
@@ -252,7 +282,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     startupDiagnostic("AMOS conversation: connected=\(value)")
                     #endif
                     if value {
-                        if self.managedContinuity { self.onHistoryChanged?() }
+                        if self.managedContinuity { Task { await self.onHistoryChanged?() } }
                         self.playback.reset(); self.state.highestGeneration = 0
                         if let approval = self.state.approval {
                             let target = self.connection
@@ -387,11 +417,24 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func handleInterruption() { stopReply(); pauseMicrophone() }
+    var canEditTranscript: Bool {
+        microphoneActive && !partial.isEmpty && workerReadback == nil && !awaitingWorkerChoice &&
+        state.approval == nil && !speaking
+    }
+
+    /// Explicit editing ends this capture, including any pending automatic send.
+    func takeTranscriptForEditing() -> String? {
+        guard canEditTranscript else { return nil }
+        let text = partial
+        pauseMicrophone()
+        return text
+    }
+
     func pauseMicrophone() {
         captureID = UUID()
         receivingMicAudio = false
         microphoneRequest = nil; microphoneActive = false; commitTask?.cancel(); audio.stop(); level = 0; partial = ""; turnParts = [:]
-        endpoint = VoiceTurnEndpoint(); submittingVoice = false
+        endpoint = VoiceTurnEndpoint(); submittingVoice = false; requiresManualSend = false
     }
     func setVoice(_ enabled: Bool) {
         speak = enabled
@@ -455,7 +498,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         scheduleCommit()
     }
     func microphoneLevel(_ newLevel: Double) {
-        if microphoneActive { receivingMicAudio = true }
+        if microphoneActive && !speaking && !receivingMicAudio { receivingMicAudio = true }
         if !speaking { level = newLevel }
     }
 
@@ -466,7 +509,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func scheduleCommit() {
-        guard !submittingVoice, !turnParts.isEmpty else { return }
+        guard !submittingVoice, !transferBusy, !requiresManualSend, !turnParts.isEmpty else { return }
         commitTask?.cancel()
         guard let delay = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
         commitTask = Task {
@@ -479,7 +522,8 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func submitVoiceTurn(finalize: Bool = false) async {
-        guard microphoneActive, !partial.isEmpty, !transferBusy, !submittingVoice else { return }
+        guard microphoneActive, !partial.isEmpty, !transferBusy, !submittingVoice,
+              !finalize || !requiresManualSend else { return }
         let currentEpoch = epoch
         let capture = captureID
         let speechBeginnings = endpoint.speechBeginnings
@@ -499,6 +543,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             catch is CancellationError { return }
             catch {
                 if !Task.isCancelled, epoch == currentEpoch, captureID == capture {
+                    requiresManualSend = true
                     self.error = "Speech wasn’t confirmed. Review the transcript and tap Send when it’s correct."
                 }
                 return
@@ -507,6 +552,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         guard !Task.isCancelled, epoch == currentEpoch, captureID == capture, microphoneActive else { return }
         if let beforeInput, !(await beforeInput()) {
             if epoch == currentEpoch, captureID == capture {
+                requiresManualSend = true
                 error = "Shared history couldn’t sync. Your words are still here. Try Send when it reconnects."
             }
             return
@@ -514,14 +560,15 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         guard !Task.isCancelled, epoch == currentEpoch, captureID == capture, microphoneActive,
               !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // An ordinary final correction can update the words without restarting the turn.
+        if transferBusy { reschedule = true; return }
         if finalize && (endpoint.speechActive || endpoint.speechBeginnings != speechBeginnings ||
-                        turnParts.values.contains(where: { !$0.isFinal && $0.endMS > through + 100 })) {
+                        turnParts.values.contains(where: { $0.endMS > through + 100 })) {
             reschedule = true
             return
         }
         let text = partial
         committedThrough = turnParts.values.map(\.endMS).max() ?? committedThrough
-        turnParts = [:]; partial = ""; endpoint = VoiceTurnEndpoint()
+        turnParts = [:]; partial = ""; endpoint = VoiceTurnEndpoint(); requiresManualSend = false
         reschedule = true
         if Addressing.isOnlyWakePhrase(text) { return }
         if onWorkerChoice?(text) == true { return }
@@ -587,7 +634,17 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         }
         if event.type == "display.present" || event.type == "display.clear" { presentation.receive(type: event.type, payload: p) }
         if event.type == "worker.decision_changed" { onDecisionChanged?() }
-        if event.type == "response.done", managedContinuity { onHistoryChanged?() }
+        if event.type == "response.done", managedContinuity, let id = p["response_id"]?.string {
+            // Keep the live answer visible until shared history takes its place.
+            // The view still gates everything on scope and feed authorization.
+            let expected = epoch
+            if p["status"]?.string == "completed" { refreshingReplyID = id }
+            Task { [weak self] in
+                await self?.onHistoryChanged?()
+                guard let self, self.epoch == expected, self.refreshingReplyID == id else { return }
+                self.refreshingReplyID = nil
+            }
+        }
         if event.type.hasPrefix("work.") { onWorkChanged?() }
         if event.type == "response.done", let id = p["response_id"]?.string, speak,
            p["status"]?.string == "completed", !heardAudio.contains(id), !ignoredResponses.contains(id),
