@@ -2,9 +2,19 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app, iOS 26. Development version 0.4.0 (26), with the latest speech/search fixes and shared-context conversation modes. The most recently verified TestFlight build is 0.4.0 (24). The local mock has been replaced with live AMOS integration targeting https://app.amoslabs.com, as confirmed by the user.
+Native iPhone app for iOS 26 and later. Development version 0.4.0 (32) targets https://app.amoslabs.com.
 
-## Current development slice
+## Build 32 · Conversation and microphone
+
+Conversation and Meeting now ignore punctuation-only speech updates. A late comma or ellipsis can no longer replace the question you just asked. This builds on the new microphone and reading controls in build 31.
+
+Select **Tap to speak** and wait for **Speak now**. The green mic and moving meter show live input. **Hearing you** shows a live transcript. Pause to send, or tap **Edit** to stop capture and move the words into an empty draft. Decision prompts stay on their existing confirmation path. After an answer, look for **Speak now** again. In Meeting, follow the prompt under the orb to see when a wake phrase is needed.
+
+Use the keyboard-down button or tap the transcript to hide the keyboard without losing a draft. The latest line stays in view as a reply grows. Scroll up to read at your own pace and tap **Latest** to catch up.
+
+For device acceptance, try a question with a mid-sentence pause, a follow-up immediately after playback, and a quiet room during the reply. Verify the live meter, the ready cue, one send per question, and no speaker echo. Repeat with a headset. With the keyboard up, hide it and confirm the draft survives. Send a message asking for a long list and scroll back while AMOS answers.
+
+## Earlier releases
 
 Build 26 includes the speech startup, finalization and search fixes from [PR #8](https://github.com/amos-labs/amos-companion/pull/8), plus support for the backend's Home, Work and Coding journals. Enable **Account → Continue desktop conversations**, then select a mode in Conversation. Home remains personal history linked to the selected company; the Coding tab still reviews workstation jobs. Each journal keeps its own draft, model, search and Clear Context boundary.
 

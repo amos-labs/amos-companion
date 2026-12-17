@@ -9,6 +9,12 @@ struct TranscriptSpan: Sendable {
     let startMS: Int
     let endMS: Int
     let isFinal: Bool
+
+    // A punctuation-only revision can overlap an entire spoken question.
+    // Let SpeechAnalyzer advance its clock without treating it as new speech.
+    var hasSpokenContent: Bool {
+        text.contains { $0.isLetter || $0.isNumber }
+    }
 }
 
 enum RoomAudioError: LocalizedError, Equatable {
@@ -107,6 +113,7 @@ final class RoomAudio {
     var onVoiceActivity: ((Bool) -> Void)?
     var onFailure: ((Error) -> Void)?
     var onLevel: ((Double) -> Void)?
+    var onInputStalled: (() -> Void)?
     private(set) var echoCancelled = false
     private(set) var capturing = false
     private(set) var termsApplied = false
@@ -355,10 +362,14 @@ final class RoomAudio {
 
         tasks.append(Task { [weak self] in
             var progress = MicrophoneAudioProgress(allowStartupRetry: allowStartupRetry)
+            var lastPosition = 0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.epoch == currentEpoch, self.capturing else { return }
-                switch progress.check(position: clock.milliseconds) {
+                let position = clock.milliseconds
+                if position == lastPosition { self.onInputStalled?() }
+                lastPosition = position
+                switch progress.check(position: position) {
                 case .wait:
                     continue
                 case .restartInput:

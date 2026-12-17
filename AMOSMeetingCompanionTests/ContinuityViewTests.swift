@@ -48,6 +48,22 @@ final class ContinuityViewTests: XCTestCase {
         model.setDecisionInbox(true); await model.refreshDecisions()
         XCTAssertTrue(model.continuity.ready); XCTAssertEqual(model.continuity.rows.count,2)
         try await render(CompanionHomeView(model:model).preferredColorScheme(.dark),name:"Shared conversation")
+        let conversation = model.conversation
+        conversation.microphoneActive = true
+        conversation.microphoneLevel(0.45)
+        try await render(CompanionHomeView(model:model).preferredColorScheme(.dark), name:"Speak now")
+        conversation.partial = "Could you check the Friday proposal?"
+        try await render(CompanionHomeView(model:model).preferredColorScheme(.dark), name:"Hearing you")
+        conversation.partial = ""
+        conversation.state.activeResponseID = "preview"
+        conversation.state.messages.append(.init(id:"preview",role:"assistant",
+            text:"**Friday’s proposal** is ready for review.\n\n* The budget is unchanged.\n* The client needs the timeline by noon.\n\nI’d send the revised timeline first, then confirm who will present.",
+            status:"streaming"))
+        try await render(CompanionHomeView(model:model).preferredColorScheme(.dark),name:"Live answer") { window in
+            try await self.checkTypingAndStreaming(in: window, model: model)
+        }
+        conversation.state = ConversationState()
+        conversation.pauseMicrophone()
         try await render(ContentView(model:model),name:"Inactive privacy cover")
         try await render(NavigationStack { List { WorkerDecisionCard(model:model,row:decision,expanded:true); WorkerReportSection(model:model) }.navigationTitle("Worker recovery") }.preferredColorScheme(.dark),name:"Worker recovery card")
         XCTAssertFalse(ContinuityHTTPRegistry.shared.requests(f.host).contains { $0.url!.path.hasSuffix("/choice") },"Rendering a card must never approve it")
@@ -58,7 +74,47 @@ final class ContinuityViewTests: XCTestCase {
         try await render(CompanionHomeView(model:model).preferredColorScheme(.dark),name:"Coding conversation and recall")
         model.continuity.configure(account:nil); model.conversation.disconnect()
     }
-    @MainActor private func render<V: View>(_ view: V, name: String) async throws {
+    @MainActor private func checkTypingAndStreaming(in window: UIWindow, model: CompanionModel) async throws {
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+        let fields = descendants(window).filter { $0 is UITextField || $0 is UITextView }
+        let field = try XCTUnwrap(fields.last(where: { $0.canBecomeFirstResponder }))
+        XCTAssertTrue(field.becomeFirstResponder())
+        try await Task.sleep(for:.milliseconds(650))
+        (field as? UIKeyInput)?.insertText("Keep my draft")
+        try await Task.sleep(for:.milliseconds(450))
+        let typed = UIGraphicsImageRenderer(size:window.bounds.size).image { _ in window.drawHierarchy(in:window.bounds,afterScreenUpdates:true) }
+        let key = XCTAttachment(image:typed); key.name = "Keyboard up"; key.lifetime = .keepAlways; add(key)
+        let hide = try XCTUnwrap(descendants(window).compactMap { $0 as? UIButton }.first {
+            $0.accessibilityIdentifier == "hideConversationKeyboard"
+        })
+        XCTAssertEqual(hide.accessibilityLabel, "Hide keyboard")
+        XCTAssertTrue(hide.isAccessibilityElement)
+        XCTAssertTrue(hide.isEnabled)
+        hide.sendActions(for: .primaryActionTriggered)
+        try await Task.sleep(for:.milliseconds(550))
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertEqual((field as? UITextView)?.text ?? (field as? UITextField)?.text, "Keep my draft")
+        XCTAssertEqual(model.messageDraft, "Keep my draft")
+        let reply = model.conversation
+        let before = reply.state.messages[0].text
+        for step in 1...6 {
+            reply.state.messages[0].text += "\n\nStep \(step). Confirm the budget and send the revised timeline for review before Friday."
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let scroll = try XCTUnwrap(descendants(window).compactMap { $0 as? UIScrollView }
+            .filter { !($0 is UITextView) && $0.contentSize.height > $0.bounds.height + 60 }
+            .max { $0.contentSize.height < $1.contentSize.height })
+        let gap = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height - scroll.contentOffset.y
+        XCTAssertLessThanOrEqual(gap, 15, "The latest words must stay visible as a reply grows")
+        let screenshot = UIGraphicsImageRenderer(size:window.bounds.size).image { _ in window.drawHierarchy(in:window.bounds,afterScreenUpdates:true) }
+        let live = XCTAttachment(image:screenshot); live.name = "Growing reply"; live.lifetime = .keepAlways; add(live)
+        reply.state.messages[0].text = before
+        try await Task.sleep(for: .milliseconds(250))
+    }
+
+    @MainActor private func render<V: View>(_ view: V, name: String,
+        exercise: (@MainActor (UIWindow) async throws -> Void)? = nil) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene:scene)
         window.frame = scene.screen.bounds; window.overrideUserInterfaceStyle = .dark
@@ -66,6 +122,7 @@ final class ContinuityViewTests: XCTestCase {
         window.rootViewController = controller; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         try await Task.sleep(for:.milliseconds(200)); controller.view.layoutIfNeeded()
+        try await exercise?(window)
         let image = UIGraphicsImageRenderer(size:window.bounds.size).image { _ in window.drawHierarchy(in:window.bounds,afterScreenUpdates:true) }
         XCTAssertGreaterThan(image.size.width,300); XCTAssertGreaterThan(image.size.height,600)
         let attachment = XCTAttachment(image:image); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
