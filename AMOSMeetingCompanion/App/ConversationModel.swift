@@ -475,7 +475,13 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         speechSource = source ?? (responseVoices[id] ?? requestedVoice).serverSource; speaking = true
     }
     func transcribed(_ span: TranscriptSpan) {
-        guard microphoneActive, span.endMS > committedThrough, span.hasSpokenContent else { return }
+        guard microphoneActive, span.endMS > committedThrough else { return }
+        guard span.hasSpokenContent else {
+            if endpoint.applyPunctuationBoundary(span, to: &turnParts, at: ProcessInfo.processInfo.systemUptime) {
+                scheduleCommit()
+            }
+            return
+        }
         if !span.isFinal, turnParts.values.contains(where: {
             $0.isFinal && $0.startMS < span.endMS && $0.endMS > span.startMS
         }) { return }

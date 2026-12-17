@@ -10,6 +10,23 @@ struct VoiceTurnEndpoint {
     private var hasDetectorResults = false
     private var latestEndMS = -1
 
+    /// A final punctuation mark may be the only boundary Apple supplies for
+    /// a much longer provisional range. Keep its words provisional, but stop
+    /// the next utterance from overlapping and erasing this one. Never invent
+    /// a final transcript or pass punctuation through as a spoken command.
+    mutating func applyPunctuationBoundary(_ span: TranscriptSpan, to parts: inout [Int: TranscriptSpan],
+                                           at time: TimeInterval) -> Bool {
+        guard span.isFinal, !span.hasSpokenContent, span.endMS > span.startMS,
+              span.text.contains(where: { $0.isPunctuation }),
+              let last = parts.values.max(by: { $0.startMS < $1.startMS }),
+              !last.isFinal, last.startMS <= span.startMS, last.endMS >= span.endMS else { return false }
+        parts[last.startMS] = TranscriptSpan(text: last.text, startMS: last.startMS, endMS: span.endMS, isFinal: false)
+        // Use the shorter pause for a confirmed boundary. Active speech still
+        // blocks submission and later word corrections can still replace it.
+        transcript(final: true, at: time, endMS: span.endMS)
+        return true
+    }
+
     mutating func speech(_ active: Bool, at time: TimeInterval) {
         hasDetectorResults = true
         if active {

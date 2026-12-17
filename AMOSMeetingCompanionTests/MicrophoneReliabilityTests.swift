@@ -412,6 +412,33 @@ final class MicrophoneReliabilityTests: XCTestCase {
         XCTAssertEqual(texts(harness.socket), ["How long will that take?", "What’s on my calendar tomorrow?"])
     }
 
+    @MainActor func testNarrowPunctuationBoundaryKeepsTheNextQuestionSeparate() async throws {
+        let harness = try await connect { through in
+            XCTAssertEqual(through, 9614, "Do not flush future audio beyond the actual boundary")
+        }
+        defer { harness.close() }
+        let model = harness.model
+        model.transcribed(.init(text: "How long will that take?", startMS: 5664, endMS: 13466, isFinal: false))
+        model.transcribed(.init(text: ",...", startMS: 8114, endMS: 9614, isFinal: true))
+        XCTAssertEqual(model.partial, "How long will that take?")
+        try await waitForSend(harness.socket)
+        XCTAssertEqual(texts(harness.socket), ["How long will that take?"])
+        model.transcribed(.init(text: "What’s on my calendar tomorrow?", startMS: 9614, endMS: 12814, isFinal: true))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertEqual(texts(harness.socket), ["How long will that take?", "What’s on my calendar tomorrow?"])
+    }
+
+    func testPunctuationTimingNeverPromotesAProvisionalCommandOrInterruptsSpeech() {
+        var endpoint = VoiceTurnEndpoint()
+        endpoint.speech(true, at: 0)
+        var parts = [0: TranscriptSpan(text: "Review this", startMS: 0, endMS: 3000, isFinal: false)]
+        XCTAssertFalse(endpoint.applyPunctuationBoundary(.init(text: ".", startMS: 4000, endMS: 4200, isFinal: true), to: &parts, at: 1))
+        XCTAssertTrue(endpoint.applyPunctuationBoundary(.init(text: "…", startMS: 1000, endMS: 1800, isFinal: true), to: &parts, at: 2))
+        XCTAssertEqual(parts[0]?.isFinal, false)
+        XCTAssertEqual(parts[0]?.endMS, 1800)
+        XCTAssertNil(endpoint.delay(for: "Review this", at: 4))
+    }
+
     @MainActor func testPunctuationCannotInterruptPlaybackOrStartAnEmptyTurn() async throws {
         let harness = try await connect()
         defer { harness.close() }

@@ -528,8 +528,13 @@ final class CompanionModel {
         }
     }
     private func transcribed(_ span: TranscriptSpan) {
-        guard microphoneActive, span.hasSpokenContent,
-              span.endMS > committedThrough else { return }
+        guard microphoneActive, span.endMS > committedThrough else { return }
+        guard span.hasSpokenContent else {
+            if turnEndpoint.applyPunctuationBoundary(span, to: &turnParts, at: ProcessInfo.processInfo.systemUptime) {
+                scheduleCommit()
+            }
+            return
+        }
         let wake = Addressing.isWakePhrase(span.text)
         if playback.isSpeaking {
             // An uncancelled loudspeaker must not wake itself. Text stop/wake remains the fallback.
