@@ -393,6 +393,42 @@ final class MicrophoneReliabilityTests: XCTestCase {
         }
     }
 
+    @MainActor func testPunctuationOnlyFinalCannotReplaceARecognizedFollowUp() async throws {
+        var model: ConversationModel!
+        let harness = try await connect { _ in
+            // Apple's final result can cover a narrower interval than its draft.
+            model.transcribed(.init(text: ",...", startMS: 8114, endMS: 9614, isFinal: true))
+        }
+        model = harness.model
+        defer { harness.close() }
+        model.transcribed(.init(text: "How long will that take?", startMS: 5664, endMS: 13466, isFinal: false))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertEqual(texts(harness.socket), ["How long will that take?"])
+        XCTAssertTrue(model.partial.isEmpty)
+        model.transcribed(.init(text: "…", startMS: 13467, endMS: 14000, isFinal: true))
+        XCTAssertTrue(model.partial.isEmpty)
+        model.transcribed(.init(text: "What’s on my calendar tomorrow?", startMS: 14344, endMS: 16384, isFinal: true))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertEqual(texts(harness.socket), ["How long will that take?", "What’s on my calendar tomorrow?"])
+    }
+
+    @MainActor func testPunctuationCannotInterruptPlaybackOrStartAnEmptyTurn() async throws {
+        let harness = try await connect()
+        defer { harness.close() }
+        let model = harness.model
+        model.speaking = true
+        for (i, text) in ["…", ",...", " ?! ", "。", "—", "  "].enumerated() {
+            model.transcribed(.init(text: text, startMS: i * 100, endMS: (i + 1) * 100, isFinal: i.isMultiple(of: 2)))
+        }
+        XCTAssertTrue(model.speaking)
+        model.speaking = false
+        model.transcribed(.init(text: " … ", startMS: 700, endMS: 800, isFinal: false))
+        XCTAssertTrue(model.partial.isEmpty)
+        model.transcribed(.init(text: "42", startMS: 900, endMS: 1200, isFinal: true))
+        await model.submitVoiceTurn(finalize: true)
+        XCTAssertEqual(texts(harness.socket), ["42"])
+    }
+
     @MainActor private func connect(_ finalize: (@MainActor (Int) async throws -> Void)? = nil) async throws
         -> (model: ConversationModel, socket: ConversationTestSocket, close: @MainActor () -> Void) {
         let fixture = ContinuityFixture()

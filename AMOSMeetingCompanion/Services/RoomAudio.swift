@@ -9,6 +9,12 @@ struct TranscriptSpan: Sendable {
     let startMS: Int
     let endMS: Int
     let isFinal: Bool
+
+    // A punctuation-only revision can overlap an entire spoken question.
+    // Let SpeechAnalyzer advance its clock without treating it as new speech.
+    var hasSpokenContent: Bool {
+        text.contains { $0.isLetter || $0.isNumber }
+    }
 }
 
 enum RoomAudioError: LocalizedError, Equatable {

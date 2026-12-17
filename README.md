@@ -2,9 +2,11 @@
 
 Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
 
-Native iPhone app for iOS 26 and later. Development version 0.4.0 (31) targets https://app.amoslabs.com.
+Native iPhone app for iOS 26 and later. Development version 0.4.0 (32) targets https://app.amoslabs.com.
 
-## Build 31 · Conversation and microphone
+## Build 32 · Conversation and microphone
+
+Conversation and Meeting now ignore punctuation-only speech updates. A late comma or ellipsis can no longer replace the question you just asked. This builds on the new microphone and reading controls in build 31.
 
 Select **Tap to speak** and wait for **Speak now**. The green mic and moving meter show live input. **Hearing you** shows a live transcript. Pause to send, or tap **Edit** to stop capture and move the words into an empty draft. Decision prompts stay on their existing confirmation path. After an answer, look for **Speak now** again. In Meeting, follow the prompt under the orb to see when a wake phrase is needed.
 

@@ -528,7 +528,7 @@ final class CompanionModel {
         }
     }
     private func transcribed(_ span: TranscriptSpan) {
-        guard microphoneActive, !span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard microphoneActive, span.hasSpokenContent,
               span.endMS > committedThrough else { return }
         let wake = Addressing.isWakePhrase(span.text)
         if playback.isSpeaking {
