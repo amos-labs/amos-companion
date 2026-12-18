@@ -64,13 +64,13 @@ struct LiveConversationView: View {
                 HStack {
                     Button(parent.continuity.enabled && parent.continuity.stream == .coding ? "Coding — linked to " + parent.selectedCompany : parent.continuity.personal ? "Home — linked to " + parent.selectedCompany : parent.continuity.stream == .private && parent.continuity.enabled ? "Private · on this iPhone" : parent.selectedCompany) { parent.destination = .account }.font(.subheadline)
                     Spacer()
+                    ConversationVoiceMenu(model: model)
                     Menu {
                         if shared {
                             Button("Clear Context") { Task { await parent.continuity.clearContext() } }.disabled(!parent.continuity.ready || model.state.isBusy)
                         } else { Button(model.privateMode ? "Clear private conversation" : "New conversation") { model.newConversation() } }
                         Button("Search conversation") { showHistory = true }.disabled(shared && !parent.continuity.ready)
                         Button("Meeting mode") { parent.enterMeeting() }
-                        Toggle("Spoken replies", isOn: Binding(get: { model.speak }, set: { model.setVoice($0) }))
                     } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44) }
                 }.padding(.horizontal, 20)
                 if parent.continuity.enabled {
@@ -250,6 +250,16 @@ struct LiveConversationView: View {
                     }
                 }
                 Divider()
+                if model.unavailableReplyID != nil && model.speak && canInput {
+                    HStack {
+                        Label("Audio unavailable", systemImage: "speaker.slash")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Play again") { model.retrySpokenReply() }
+                            .disabled(model.state.isBusy || model.microphoneStarting || model.speaking || model.preparingVoice)
+                            .frame(minHeight: 44)
+                    }.font(.subheadline).padding(.horizontal, 20)
+                }
                 voiceControls
                 if !model.partial.isEmpty {
                     HStack {
@@ -315,7 +325,11 @@ struct LiveConversationView: View {
                             parent.prepareConversation()
                             Task { await model.toggleMicrophone() }
                         }
-                    } else {
+                    } else if model.microphoneProblem == .microphone {
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }
+                    } else if model.microphoneProblem == nil {
                         Button("Account") { model.error = nil; parent.destination = .account }
                     }
                 } message: { Text(model.error ?? "") }
@@ -443,5 +457,36 @@ struct ConversationDisplayView: View {
             }.navigationTitle(card.title).navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }.preferredColorScheme(.dark)
+    }
+}
+
+private struct ConversationVoiceMenu: View {
+    @Bindable var model: ConversationModel
+    @AppStorage(CompanionVoice.storageKey) private var voice = CompanionVoice.amos.rawValue
+    @AppStorage(SpeechPace.storageKey) private var pace: Double?
+
+    var body: some View {
+        Menu {
+            Toggle("Spoken replies", isOn: Binding(get: { model.speak }, set: { model.setVoice($0) }))
+            if !model.privateMode {
+                Picker("Voice for next reply", selection: $voice) {
+                    ForEach(CompanionVoice.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+            }
+            Picker("Speaking speed", selection: Binding(get: { pace ?? 1 }, set: { pace = $0 })) {
+                Text("Natural · 1×").tag(1.0)
+                Text("Brisk · 1.15×").tag(1.15)
+                Text("Fast · 1.3×").tag(1.3)
+                if let pace, ![1, 1.15, 1.3].contains(pace) {
+                    Text(String(format: "Custom · %.2f×", pace)).tag(pace)
+                }
+            }
+        } label: {
+            Image(systemName: model.speak ? "speaker.wave.2" : "speaker.slash")
+                .font(.title3).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Voice settings")
+        .accessibilityValue(model.speak ? "Spoken replies on" : "Spoken replies off")
+        .accessibilityIdentifier("conversationVoiceSettings")
     }
 }

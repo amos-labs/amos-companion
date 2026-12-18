@@ -4,6 +4,20 @@ import XCTest
 @testable import AMOSMeetingCompanion
 
 final class MicrophoneReliabilityTests: XCTestCase {
+    func testRouteAndEngineShareOneRetryWithTheWatchdog() {
+        var startup = MicrophoneStartup()
+        XCTAssertTrue(startup.takeRetry(position: 0))
+        XCTAssertFalse(startup.takeRetry(position: 0))
+        var progress = MicrophoneAudioProgress(allowStartupRetry: startup.available)
+        XCTAssertEqual(progress.check(position: 0), .wait)
+        XCTAssertEqual(progress.check(position: 0), .wait)
+        XCTAssertEqual(progress.check(position: 0), .fail)
+        var secureReview = MicrophoneStartup(allowed: false)
+        XCTAssertFalse(secureReview.takeRetry(position: 0))
+        var running = MicrophoneStartup()
+        XCTAssertFalse(running.takeRetry(position: 1))
+    }
+
     func testBuiltInAndHeadsetFormatsKeepContinuousAudioTime() async throws {
         for (rate, channels) in [(48_000.0, 1), (44_100, 2), (16_000, 1), (8_000, 1)] {
             let native = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(channels)))

@@ -1,3 +1,19 @@
+# Build 33 voice recovery
+
+In Conversation, tap the speaker beside the company name to turn spoken replies on or off, change the next voice, or select a speed. Natural (1×) bypasses time stretching. Existing saved speeds are respected. Account → Voice still offers finer adjustments.
+
+A typed message can connect without starting the audio engine. If live playback cannot start, the app requests the saved speech for that reply once. If the service cannot supply the audio, the iPhone can read the answer. After partial playback, replay requires a tap. **Play again** requests audio only. It never repeats the original message or action.
+
+The platform changes for pronunciation and opening laughter are separate from this build. They affect the speech text supplied to the synthesizer. They do not change the underlying voice model or guarantee that the model never adds a sound.
+
+## Physical iPhone checks
+
+1. On a fresh install, type “Hello” before granting mic access. Verify the answer stays visible and spoken replies work without a recording prompt. Repeat after pausing the mic.
+2. Tap the mic and allow access. Wait for **Speak now**, then ask “When is Friday?” Verify **Hearing you**, a single request and a complete answer. Stay quiet during playback and confirm there is no echo turn.
+3. Ask “What about next Friday?” on the next **Speak now**. Compare the written opening with the first sound. Try “Read this aloud exactly. AMOS uses the iOS API on GitHub and TestFlight.” Compare Natural and Brisk with the same voice.
+4. Test with a second account on another phone at the same time. Check speaker, wired or Bluetooth headset, and built-in microphone separately. After changing routes, restart recording explicitly. Verify denying permission offers **Open Settings** and a temporary input failure offers **Retry microphone**.
+5. For a failure, record the build, iOS version, route, selected voice, playback source label, and a short nonsensitive example. Omit private messages, recordings and credentials.
+
 # Build 26 integration
 
 Build 26 retains the five voices below and includes the speech startup/finalization fixes merged in [PR #8](https://github.com/amos-labs/amos-companion/pull/8). Switching from playback-only audio to microphone capture stops the old engine before reconfiguring the audio session. Confirmed transcript spans advance finalization; a bounded timeout sends the latest recognized words, while genuine input failures preserve the draft for an explicit Send. Echo filtering, follow-up feedback, output source labels and pitch-preserving speed controls remain in place.
