@@ -15,13 +15,20 @@ struct SpeechPace: Equatable {
     static let storageKey = "amos.speechPace"
     static func selected(in defaults: UserDefaults = .standard, voice: CompanionVoice? = nil) -> SpeechPace {
         if let saved = SpeechPace(rawValue: defaults.double(forKey: storageKey)) { return saved }
-        return (voice ?? CompanionVoice.selected(in: defaults)) == .amos ? .brisk : .standard
+        // At native speed the PCM player bypasses the time-stretch unit.
+        return .standard
     }
     var playbackRate: Float { Float(rawValue) }
 
     @MainActor static func utterance(_ text: String, voice: CompanionVoice = .selected()) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: voice.language)
+        let installed = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language == voice.language && !$0.voiceTraits.contains(.isPersonalVoice) &&
+            !$0.voiceTraits.contains(.isNoveltyVoice)
+        }
+        utterance.voice = installed.first { $0.quality == .premium }
+            ?? installed.first { $0.quality == .enhanced }
+            ?? AVSpeechSynthesisVoice(language: voice.language)
         // Apple's synthesis rate is not a linear duration multiplier.
         let pace = selected(voice: voice).playbackRate
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,

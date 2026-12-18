@@ -156,23 +156,39 @@ final class RoomAudio {
         if let inputClock { echoGuard.end(at: inputClock.milliseconds) }
     }
 
-    func startPlaybackOnlyIfNeeded(microphoneActive: Bool) throws {
-        if !microphoneActive { try startPlaybackOnly() }
-    }
-    func startPlaybackOnly() throws {
-        if engine.isRunning { return }
-        // Late reply audio cannot switch the session to playback during capture setup.
+    // AVAudioPlayer and AVSpeechSynthesizer don't need a running PCM graph.
+    // Never replace a capture session (even one still waiting on permission).
+    func prepareStandaloneOutput(microphoneActive: Bool) throws {
+        if microphoneActive || engine.isRunning { return }
         guard !preparing, analyzer == nil else { throw CancellationError() }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default)
-        try session.setActive(true)
-        sessionActive = true
-        engine.prepare()
-        do { try engine.start() }
-        catch { stop(); throw error }
+        do {
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+            sessionActive = true
+        } catch {
+            report(error, stage: "output route")
+            throw error
+        }
     }
 
-    func prepare() async throws {
+    func startPlaybackOnlyIfNeeded(microphoneActive: Bool) throws {
+        if engine.isRunning { return }
+        guard !microphoneActive else { throw RoomAudioError.input }
+        try prepareStandaloneOutput(microphoneActive: false)
+        engine.prepare()
+        do { try engine.start() }
+        catch {
+            report(error, stage: "reply engine")
+            stop()
+            engine.reset()
+            throw error
+        }
+    }
+
+    private var startup = MicrophoneStartup()
+
+    func prepare(allowStartupRetry: Bool = true) async throws {
         guard !preparing, !capturing, analyzer == nil else { throw RoomAudioError.input }
         let attempt = UUID()
         epoch = attempt
@@ -207,7 +223,15 @@ final class RoomAudio {
                 try await prepareDictation(locale: locale, attempt: attempt)
             }
             try checkPreparation(attempt)
-            try activateCaptureSession()
+            startup = MicrophoneStartup(allowed: allowStartupRetry)
+            do { try activateCaptureSession() }
+            catch RoomAudioError.input {
+                guard startup.takeRetry(position: 0) else { throw RoomAudioError.input }
+                // Give iOS time to finish switching from playback to record.
+                try await Task.sleep(for: .milliseconds(200))
+                try checkPreparation(attempt)
+                try activateCaptureSession(preferEchoCancellation: false)
+            }
         } catch {
             if epoch == attempt { stop() }
             throw error
@@ -352,7 +376,14 @@ final class RoomAudio {
             catch { self?.captureFailed(error, attempt: currentEpoch) }
         })
         do {
-            try startInputEngine(format: analyzerFormat, clock: clock, continuation: continuation)
+            do {
+                try startInputEngine(format: analyzerFormat, clock: clock, continuation: continuation)
+            } catch {
+                report(error, stage: "initial microphone input")
+                guard allowStartupRetry, startup.takeRetry(position: clock.milliseconds) else { throw error }
+                try restartInputIfSilent(format: analyzerFormat, clock: clock, continuation: continuation)
+                guard engine.isRunning else { throw RoomAudioError.input }
+            }
             capturing = true
         } catch {
             report(error, stage: "capture engine")
@@ -360,8 +391,9 @@ final class RoomAudio {
             throw RoomAudioError.input
         }
 
+        let canRestart = allowStartupRetry && startup.available
         tasks.append(Task { [weak self] in
-            var progress = MicrophoneAudioProgress(allowStartupRetry: allowStartupRetry)
+            var progress = MicrophoneAudioProgress(allowStartupRetry: canRestart)
             var lastPosition = 0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }

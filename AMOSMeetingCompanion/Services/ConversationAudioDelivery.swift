@@ -11,6 +11,12 @@ struct ConversationVoiceRecovery {
     private var fetching: Set<String> = []
     private(set) var waitingID: String?
 
+    // A failed stream has lost its first frames. Late packets must never
+    // race the saved reply or start halfway through a sentence.
+    func acceptsLive(_ id: String) -> Bool {
+        !liveDone.contains(id) && !cancelled.contains(id) && !fetching.contains(id)
+    }
+
     mutating func textFinished(_ id: String, liveExpected: Bool) -> Action {
         textReady.insert(id)
         guard !audible.contains(id), !cancelled.contains(id), !fetching.contains(id) else { return .none }
@@ -22,6 +28,15 @@ struct ConversationVoiceRecovery {
         liveDone.insert(id)
         guard textReady.contains(id) else { return .none }
         return textFinished(id, liveExpected: false)
+    }
+    mutating func outputUnavailable(_ id: String) {
+        if waitingID == id { waitingID = nil }
+    }
+    mutating func retryOutput(_ id: String) -> Bool {
+        guard waitingID == nil, !cancelled.contains(id), fetching.contains(id) || audible.contains(id) else { return false }
+        fetching.insert(id)
+        waitingID = id
+        return true
     }
     mutating func waitExpired(_ id: String) -> Action {
         guard waitingID == id else { return .none }
@@ -59,7 +74,7 @@ struct ConversationAudioDelivery {
             guard !playback.order.stopped, playback.order.responseID == id,
                   playback.order.generation == generation else { return false }
             playback.append(id: id, generation: generation, index: index, data: bytes)
-            return true
+            return playback.isSpeaking
         })
     }
 

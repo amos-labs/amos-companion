@@ -1,5 +1,18 @@
 import Foundation
 
+/// Route activation, engine startup and the first-buffer watchdog share one
+/// recovery attempt. Never splice two recordings or retry a secure readback.
+struct MicrophoneStartup {
+    private(set) var available: Bool
+    init(allowed: Bool = true) { available = allowed }
+
+    mutating func takeRetry(position: Int) -> Bool {
+        guard available, position == 0 else { return false }
+        available = false
+        return true
+    }
+}
+
 /// Silence still advances the audio clock. A stopped tap or converter does not.
 struct MicrophoneAudioProgress {
     enum Action: Equatable { case wait, restartInput, fail }

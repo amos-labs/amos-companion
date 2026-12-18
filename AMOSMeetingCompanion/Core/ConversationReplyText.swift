@@ -20,7 +20,25 @@ enum ConversationReplyText {
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(bullets)
     }
     static func plainSpeech(_ text: String) -> String {
-        String(formatted(text, interrupted: true).characters)
+        let plain = String(formatted(text, interrupted: true).characters)
             .replacingOccurrences(of: #"(?m)^•\s*"#, with: "", options: .regularExpression)
+        // Only remove opening interjections before real words. Leave quotations,
+        // names, the displayed transcript and secure decision readbacks untouched.
+        let opening = #"(?i)^\s*(?:(?:\[(?:laughs|chuckles)\]|\((?:laughs|chuckles)\))[,.!…—:]*|ha(?:ha)+[,.!…—:]+)\s+"#
+        var spoken = plain
+        while let prefix = spoken.range(of: opening, options: .regularExpression) {
+            spoken.removeSubrange(prefix)
+        }
+        // A literal quotation or an answer consisting entirely of a sound is
+        // different from an unrequested aside before the answer.
+        if spoken.isEmpty { return plain }
+        for (token, pronunciation) in [("AMOS", "Amos"), ("APIs", "A P I's"), ("API", "A P I"),
+                                       ("iOS", "eye oh ess"), ("PDF", "P D F"), ("GitHub", "Git Hub"),
+                                       ("TestFlight", "Test Flight"), ("AI", "A I"), ("URL", "U R L"),
+                                       ("CSV", "C S V"), ("HTML", "H T M L")] {
+            spoken = spoken.replacingOccurrences(of: "(?<![\\w@/.-])" + token + "(?![\\w@/-]|\\.\\w)",
+                                                  with: pronunciation, options: .regularExpression)
+        }
+        return spoken
     }
 }
