@@ -1,3 +1,19 @@
+# Build 34 · faster follow-ups and speech checks
+
+The ordinary final-question timer is 550 ms. A final result delivered after the microphone already measured a quiet interval uses a 320 ms timer. The app gives unfinished phrases more time. Active speech, a new run of words, or input resuming during the history check can postpone sending. These timers exclude the time it takes the system to transcribe and the platform to authorize the turn.
+
+The microphone continues running during playback. The next fresh input buffer after a reply can restore **Speak now**. Silence on a working input counts. Old buffers from speaker playback do not. A sustained pause can ask the on-device recognizer to publish its buffered results without ending the session. This does not send raw audio or authorize a command. The app still waits for shared deletions and both account checks. It preserves an unsent draft when verification fails.
+
+## Device acceptance
+
+1. In Conversation, choose **Ryan** and **Natural · 1×**. Confirm the speaking label identifies the server voice. A local iPhone fallback tests a different voice. Saved speed overrides remain in effect until changed.
+2. Ask “Which device should I use?” Stay silent through playback. At **Speak now**, immediately ask “What about tomorrow?” Expect exactly one outgoing message per question and no echo of the assistant. Repeat at a lower volume and in a room with fan noise.
+3. Ask “Could you help me with the…” Pause for about a second, then finish “proposal for Friday?” Verify that one request contains the end of the question. Repeat with “Can you check my calendar for Friday?” Stop recording partway through a draft and confirm it stays unsent.
+4. Try a response containing “device”, “devices” and “your device’s microphone”. Listen for unusual laughs, filler, abrupt changes in volume and dropped final syllables. Repeat with a headset. Check the same sequence in Meeting after addressing AMOS.
+5. Repeat with two accounts simultaneously. Test a failed sync and a revoked workspace. Verify the app keeps input blocked as appropriate. Confirm approval readback and explicit decisions are unchanged.
+
+The server's Companion speech profile requires separate platform and speech-cell releases. An app archive alone cannot change the server's Ryan settings. Simulators and synthetic recordings cannot confirm the acoustics of a particular iPhone.
+
 # Build 33 voice recovery
 
 In Conversation, tap the speaker beside the company name to turn spoken replies on or off, change the next voice, or select a speed. Natural (1×) bypasses time stretching. Existing saved speeds are respected. Account → Voice still offers finer adjustments.

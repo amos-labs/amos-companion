@@ -3,6 +3,20 @@ import AVFoundation
 @testable import AMOSMeetingCompanion
 
 final class SpeechPaceTests: XCTestCase {
+    func testDeviceStressUsesWholeWordsInLocalRepliesOnly() {
+        let text = "📱 Device, DEVICE! Both devices. The device’s battery and this device's case."
+        let spoken = SpeechPace.phoneticReply(text)
+        let ipa = NSAttributedString.Key(rawValue: AVSpeechSynthesisIPANotationAttribute)
+        XCTAssertEqual(spoken.string, text)
+        var words: [String] = []
+        spoken.enumerateAttribute(ipa, in: NSRange(text.startIndex..., in: text)) { hint, _, _ in
+            if let hint = hint as? String { words.append(hint) }
+        }
+        XCTAssertEqual(words, ["dɪˈvaɪs", "dɪˈvaɪs", "dɪˈvaɪsɪz", "dɪˈvaɪsɪz", "dɪˈvaɪsɪz"])
+        let unchanged = "devise, mydevice deviceID DEVICE_KEY device@example.com device.local /device/v1 on-device"
+        XCTAssertEqual(SpeechPace.phoneticReply(unchanged), NSAttributedString(string: unchanged))
+    }
+
     func testFreshAndInvalidPreferencesUseTheVoiceDefault() throws {
         let name = "SpeechPaceTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

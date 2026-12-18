@@ -7,8 +7,26 @@ struct PCMVoiceGain {
         let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
         guard peak > 0 else { return samples }
         let target = min(Float(2), 0.92 / peak)
-        gain = target < gain ? target : min(target, gain + 0.08)
-        return samples.map { max(-0.92, min(0.92, $0 * gain)) }
+        let previous = gain
+        let ramp: Int
+        if target < gain {
+            // Look ahead inside this 100 ms frame. Ease down over up to 10 ms
+            // and reach the safe gain before any sample could clip.
+            let firstPeak = samples.prefix(240).firstIndex { abs($0) * previous > 0.92 }
+            ramp = (firstPeak ?? 239) + 1
+            gain = target
+        } else {
+            // A step at every packet boundary can sound like a click on a vowel.
+            ramp = samples.count
+            gain = min(target, gain + 0.08)
+        }
+        var result = samples
+        for index in result.indices {
+            let ratio = min(1, Float(index + 1) / Float(ramp))
+            let scale = previous + (gain - previous) * ratio
+            result[index] = max(-0.92, min(0.92, samples[index] * scale))
+        }
+        return result
     }
 }
 

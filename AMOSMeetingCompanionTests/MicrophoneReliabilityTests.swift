@@ -18,6 +18,192 @@ final class MicrophoneReliabilityTests: XCTestCase {
         XCTAssertFalse(running.takeRetry(position: 1))
     }
 
+    func testNextBufferCanRearmTheMicOnBuiltInAndHeadsetRoutes() throws {
+        for rate in [8_000.0, 16_000, 44_100, 48_000] {
+            let frames = AnalyzerInputBridge.tapFrames(for: rate)
+            XCTAssertEqual(Double(frames) / rate, 0.04, accuracy: 0.0001)
+            let input = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+            let output = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                                     channels: 1, interleaved: true))
+            let (stream, sink) = AsyncStream<AnalyzerInput>.makeStream()
+            let meter = expectation(description: "Level for every accepted input buffer at \(rate) Hz")
+            meter.expectedFulfillmentCount = 9
+            let clock = SpeechInputClock(sampleRate: 16_000)
+            let bridge = try XCTUnwrap(AnalyzerInputBridge(
+                source: input, destination: output, continuation: sink, clock: clock,
+                onLevel: { _ in meter.fulfill() }, onFailure: { XCTFail("Input conversion failed") }
+            ))
+            withExtendedLifetime(stream) {
+                for _ in 0..<9 {
+                    let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: frames)!
+                    buffer.frameLength = frames
+                    buffer.floatChannelData![0].initialize(repeating: 0, count: Int(frames))
+                    bridge.feed(buffer)
+                }
+                sink.finish()
+            }
+            wait(for: [meter], timeout: 0.2)
+            XCTAssertGreaterThan(clock.milliseconds, 330)
+        }
+    }
+
+    func testTranscriptionHintNeedsSustainedSoundAndOneContinuousPause() {
+        var pause = MicrophonePause()
+        for ms in stride(from: 0, through: 1600, by: 40) {
+            XCTAssertFalse(pause.observe(level: ms == 400 ? 1 : 0, through: ms), "A tap is not speech")
+        }
+        for ms in stride(from: 1640, through: 4000, by: 40) {
+            let level = ms < 2000 || (2600...2960).contains(ms) ? 0.04 : 0
+            XCTAssertFalse(pause.observe(level: level, through: ms))
+        }
+        XCTAssertFalse(pause.observe(level: 0, through: 4000))
+        XCTAssertTrue(pause.observe(level: 0, through: 4040))
+        XCTAssertTrue(pause.recentlyQuiet)
+        XCTAssertTrue(pause.waitingForWords(after: 2000))
+        XCTAssertFalse(pause.waitingForWords(after: 2960))
+        for ms in stride(from: 4080, through: 6000, by: 40) {
+            XCTAssertFalse(pause.observe(level: 0, through: ms))
+        }
+        XCTAssertFalse(pause.recentlyQuiet)
+        XCTAssertFalse(pause.waitingForWords(after: 2000))
+        for ms in stride(from: 6040, through: 6600, by: 40) {
+            XCTAssertFalse(pause.observe(level: 0.3, through: ms))
+        }
+        XCTAssertFalse(pause.observe(level: 0, through: 8800), "Missing audio is not a pause")
+    }
+
+    func testSteadyFanNoiseDoesNotDelayAQuietFollowUp() throws {
+        var input = MicrophonePause()
+        var hints: [Int] = []
+        for time in stride(from: 0, through: 3400, by: 40) {
+            let vent = time % 80 == 0 ? 0.036 : 0.041
+            let level = (1400...2160).contains(time) ? 0.12 : vent
+            if input.observe(level: level, through: time) { hints.append(time) }
+        }
+        XCTAssertEqual(hints.filter { $0 > 2160 }, [3240])
+        XCTAssertTrue(input.recentlyQuiet)
+        XCTAssertFalse(input.waitingForWords(after: 2160))
+        var endpoint = VoiceTurnEndpoint()
+        endpoint.transcript(final: true, at: 3.4, endMS: 2160)
+        XCTAssertEqual(try XCTUnwrap(endpoint.delay(for: "Which device?", at: 3.4,
+                                                    conversational: true, input: input)), 0.32, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(endpoint.delay(for: "Approve", at: 3.4,
+                                                    input: input)), 1.0, accuracy: 0.001)
+        XCTAssertFalse(input.observe(level: 0.25, through: 3440))
+        XCTAssertFalse(input.recentlyQuiet, "A new sound must invalidate the old quiet interval")
+    }
+
+    @MainActor func testOptionalFlushSharesTheAnalyzerAndDoesNotConsumeLaterWords() async throws {
+        let finalizer = SpeechFinalization()
+        var flushed = 0
+        var through = 0
+        finalizer.requestHint(through: 1000) {
+            flushed += 1
+            try await Task.sleep(for: .milliseconds(45))
+            through = 1000
+        }
+        finalizer.requestHint(through: 1000) { XCTFail("A second flush must not race the first one") }
+        try await finalizer.wait(through: 1800, finalizedThrough: { through }) {
+            XCTAssertEqual(through, 1000)
+            flushed += 1
+            through = 1800
+        }
+        XCTAssertEqual(flushed, 2)
+        finalizer.requestHint(through: 2100) { throw RoomAudioError.recognition }
+        try await finalizer.wait(through: 2100, finalizedThrough: { through }) { through = 2100 }
+        XCTAssertEqual(through, 2100)
+    }
+
+    @MainActor func testCompletedHintDoesNotFlushTheSameAudioTwiceWhileResultsCatchUp() async throws {
+        let finalizer = SpeechFinalization()
+        var through = 0
+        finalizer.requestHint(through: 1800) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(75))
+                through = 1500
+            }
+        }
+        try await finalizer.wait(through: 1500, finalizedThrough: { through }) {
+            XCTFail("Results can arrive after a flush completes")
+        }
+        XCTAssertEqual(through, 1500)
+        finalizer.reset()
+        try await finalizer.wait(through: 1600, finalizedThrough: { through }) { through = 1600 }
+        XCTAssertEqual(through, 1600)
+    }
+
+    func testPartialWordRecoveryRequiresAFinalMalformedContainedFragment() {
+        let draft = TranscriptSpan(text: "Can you check?", startMS: 100, endMS: 1800, isFinal: false)
+        func revision(_ text: String, end: Int = 1200, final: Bool = true) -> TranscriptSpan {
+            VoiceTurnEndpoint.spokenRevision(.init(text: text, startMS: 300, endMS: end, isFinal: final),
+                                               in: [100: draft])
+        }
+        for text in [". you check?", ", you.", "check.."] {
+            let result = revision(text)
+            XCTAssertEqual(result.text, draft.text)
+            XCTAssertEqual(result.startMS, 100)
+            XCTAssertEqual(result.endMS, 1200)
+            XCTAssertFalse(result.isFinal)
+        }
+        XCTAssertEqual(revision("You check").text, "You check")
+        XCTAssertEqual(revision(". You choose", end: 1800).text, "You choose")
+        XCTAssertEqual(revision(". you check?", final: false).text, ". you check?")
+        XCTAssertEqual(revision(".5 milligrams").text, ".5 milligrams")
+        XCTAssertEqual(revision("Read the long proposal.").text, "Read the long proposal.")
+        XCTAssertEqual(revision(". please stop").text, "please stop")
+        XCTAssertTrue(revision("Check again.").isFinal)
+    }
+
+    func testResumedAudioCanHoldAQuestionWithoutHangingForeverOnBackgroundNoise() throws {
+        var input = MicrophonePause()
+        var endpoint = VoiceTurnEndpoint()
+        endpoint.transcript(final: true, at: 1.1, endMS: 1000)
+        for ms in stride(from: 1000, through: 1800, by: 40) {
+            _ = input.observe(level: ms < 1550 ? 0 : 0.4, through: ms)
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(endpoint.delay(for: "Is the device on?", at: 1.8,
+                                                        conversational: true, input: input)), 0)
+        XCTAssertFalse(input.waitingForWords(after: 1750))
+        for ms in stride(from: 1840, through: 5100, by: 40) {
+            _ = input.observe(level: 0.4, through: ms)
+        }
+        XCTAssertEqual(endpoint.delay(for: "Is the device on?", at: 5.1, conversational: true, input: input), 0)
+    }
+
+    @MainActor func testCancelledHintCannotFinalizeANewCapture() async throws {
+        let finalizer = SpeechFinalization()
+        finalizer.requestHint(through: 1000) { XCTFail("A paused recording must discard its queued hint") }
+        finalizer.reset()
+        var through = 0
+        try await finalizer.wait(through: 100, finalizedThrough: { through }) { through = 100 }
+        XCTAssertEqual(through, 100)
+    }
+
+    func testConversationalTimingSpeedsUpOnlyCompleteQuestions() throws {
+        var endpoint = VoiceTurnEndpoint()
+        endpoint.speech(true, at: 0)
+        endpoint.transcript(final: true, at: 1, endMS: 1000)
+        XCTAssertNil(endpoint.delay(for: "Is my device connected?", at: 5, conversational: true))
+        endpoint.speech(false, at: 1.05)
+        XCTAssertEqual(try XCTUnwrap(endpoint.delay(for: "Is my device connected?", at: 1.05,
+                                                    conversational: true)), 0.55, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(endpoint.delay(for: "Approve decision", at: 1.05)), 1.0, accuracy: 0.001)
+        for phrase in ["Could you", "What if", "Can you check the", "The other one, um…", "Monday or", "Then…"] {
+            XCTAssertGreaterThan(try XCTUnwrap(endpoint.delay(for: phrase, at: 2.8, conversational: true)), 0)
+        }
+        endpoint.speech(true, at: 2.9)
+        XCTAssertNil(endpoint.delay(for: "What if I switch devices?", at: 4, conversational: true))
+    }
+
+    func testQuietBeforeTheFirstWordsDoesNotShortenAProvisionalTurn() throws {
+        var endpoint = VoiceTurnEndpoint()
+        endpoint.speech(false, at: 0)
+        endpoint.transcript(final: false, at: 3, endMS: 3000)
+        XCTAssertEqual(try XCTUnwrap(endpoint.delay(for: "Which device", at: 3, conversational: true)), 1.05, accuracy: 0.001)
+        endpoint.transcript(final: false, at: 3.9, endMS: 3900)
+        XCTAssertGreaterThan(try XCTUnwrap(endpoint.delay(for: "Which device is mine", at: 4.7, conversational: true)), 0)
+    }
+
     func testBuiltInAndHeadsetFormatsKeepContinuousAudioTime() async throws {
         for (rate, channels) in [(48_000.0, 1), (44_100, 2), (16_000, 1), (8_000, 1)] {
             let native = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(channels)))
@@ -208,6 +394,29 @@ final class MicrophoneReliabilityTests: XCTestCase {
         endpoint.transcript(final: true, at: 2.3, endMS: 2200)
         let delay = try XCTUnwrap(endpoint.delay(for: "Review the new proposal", at: 2.3))
         XCTAssertEqual(delay, 0.7, accuracy: 0.01)
+    }
+
+    @MainActor func testImmediateFollowUpAfterPlaybackSendsOnceWithoutManualInput() async throws {
+        let harness = try await connect { through in XCTAssertEqual(through, 4550) }
+        defer { harness.close() }
+        let model = harness.model
+        model.speaking = true
+        model.microphoneLevel(0.5)
+        model.speaking = false
+        XCTAssertFalse(model.readyToSpeak)
+        model.microphoneLevel(0)
+        XCTAssertTrue(model.readyToSpeak)
+        model.voiceActivity(true)
+        model.transcribed(.init(text: "Can you check?", startMS: 1400, endMS: 3300, isFinal: false))
+        model.transcribed(.init(text: ". you check?", startMS: 1800, endMS: 2600, isFinal: true))
+        model.transcribed(.init(text: "my calendar for Friday?", startMS: 2800, endMS: 4550, isFinal: true))
+        XCTAssertEqual(model.partial, "Can you check? my calendar for Friday?")
+        XCTAssertTrue(texts(harness.socket).isEmpty)
+        model.voiceActivity(false)
+        try await waitForSend(harness.socket)
+        model.transcribed(.init(text: "my calendar for Friday?", startMS: 2800, endMS: 4550, isFinal: true))
+        XCTAssertEqual(texts(harness.socket), ["Can you check? my calendar for Friday?"])
+        XCTAssertTrue(model.partial.isEmpty)
     }
 
     @MainActor func testRecognizerCorrectionSendsOneCompleteRequestOverTheConversationSocket() async throws {

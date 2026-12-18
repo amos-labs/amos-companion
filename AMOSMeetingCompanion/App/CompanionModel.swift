@@ -163,6 +163,12 @@ final class CompanionModel {
             self.inputLevel = level
             if !self.hasMeetingInput { self.hasMeetingInput = true }
         }
+        audio.canPromptRecognition = { [weak self] in
+            guard let self else { return false }
+            return self.microphoneActive && !self.playback.isSpeaking &&
+                self.session.approval == nil && !self.session.connectionLost && !self.turnEndpoint.speechActive &&
+                (self.session.dialogue == .addressed || Date() < self.deadline)
+        }
         audio.onInputStalled = { [weak self] in self?.hasMeetingInput = false; self?.inputLevel = 0 }
         playback.onLevel = { [weak self] in self?.outputLevel = $0 }
         playback.onStopped = { [weak self] in self?.audio.endSpeechOutput() }
@@ -561,6 +567,8 @@ final class CompanionModel {
         if !span.isFinal, turnParts.values.contains(where: {
             $0.isFinal && $0.startMS < span.endMS && $0.endMS > span.startMS
         }) { return }
+        let receivedFinal = span.isFinal
+        let span = session.approval == nil ? VoiceTurnEndpoint.spokenRevision(span, in: turnParts) : span
         for (key, old) in turnParts where old.startMS < span.endMS && old.endMS > span.startMS {
             turnParts.removeValue(forKey: key)
         }
@@ -568,7 +576,7 @@ final class CompanionModel {
         if !span.isFinal {
             connection?.record("transcript.partial", ["turn_id": .string(turnID), "text": .string(turnText)])
         }
-        turnEndpoint.transcript(final: span.isFinal, at: ProcessInfo.processInfo.systemUptime, endMS: span.endMS)
+        turnEndpoint.transcript(final: receivedFinal, at: ProcessInfo.processInfo.systemUptime, endMS: span.endMS)
         scheduleCommit()
     }
     private var turnText: String {
@@ -597,7 +605,9 @@ final class CompanionModel {
         if Self.isStop(turnText) {
             delay = 0.25
         } else {
-            guard let wait = turnEndpoint.delay(for: turnText, at: ProcessInfo.processInfo.systemUptime) else { return }
+            let conversational = session.approval == nil && !Addressing.isOnlyWakePhrase(turnText)
+            guard let wait = turnEndpoint.delay(for: turnText, at: ProcessInfo.processInfo.systemUptime,
+                                                conversational: conversational, input: audio.pause) else { return }
             delay = wait
         }
         commitTask = Task {
@@ -636,6 +646,7 @@ final class CompanionModel {
         let text = turnText
         guard !text.isEmpty else { return }
         if !Self.isStop(text) && (turnEndpoint.speechActive || turnEndpoint.speechBeginnings != speechBeginnings ||
+            (session.approval == nil && audio.pause.waitingForWords(after: through)) ||
             turnParts.values.contains(where: { $0.endMS > through + 100 })) {
             reschedule = true
             return

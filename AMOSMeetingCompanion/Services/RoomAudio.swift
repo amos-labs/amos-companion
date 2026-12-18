@@ -42,7 +42,13 @@ final class AnalyzerInputBridge: @unchecked Sendable {
     let clock: SpeechInputClock
     private let onFailure: @Sendable () -> Void
     private var failed = false
-    private var meterTick = 0
+
+    /// Request roughly 40 ms at the current route's rate. The OS may return
+    /// a different buffer size, so always use the delivered frame count.
+    static func tapFrames(for sampleRate: Double) -> AVAudioFrameCount {
+        AVAudioFrameCount(min(2048, max(256, (sampleRate * 0.04).rounded())))
+    }
+
     init?(source: AVAudioFormat, destination: AVAudioFormat,
           continuation: AsyncStream<AnalyzerInput>.Continuation, clock: SpeechInputClock,
           onLevel: @escaping @Sendable (Double) -> Void, onFailure: @escaping @Sendable () -> Void) {
@@ -74,17 +80,16 @@ final class AnalyzerInputBridge: @unchecked Sendable {
             bufferStartTime: CMTime(value: start, timescale: CMTimeScale(clock.sampleRate)))
         if case .dropped = continuation.yield(item) { fail(); return }
 
-        if meterTick % 3 == 0 {
-            var energy: Double = 0
-            if let channel = input.floatChannelData?[0] {
-                for sample in 0..<Int(input.frameLength) {
-                    let value = Double(channel[sample * input.stride])
-                    energy += value * value
-                }
+        // The very next input buffer after playback can rearm the mic.
+        // Silence is still evidence that the tap is running.
+        var energy: Double = 0
+        if let channel = input.floatChannelData?[0] {
+            for sample in 0..<Int(input.frameLength) {
+                let value = Double(channel[sample * input.stride])
+                energy += value * value
             }
-            onLevel(min(1, sqrt(energy / Double(input.frameLength)) * 10))
         }
-        meterTick += 1
+        onLevel(min(1, sqrt(energy / Double(input.frameLength)) * 10))
     }
 
     private func fail() {
@@ -111,6 +116,7 @@ final class RoomAudio {
     let engine = AVAudioEngine()
     var onTranscript: ((TranscriptSpan) -> Void)?
     var onVoiceActivity: ((Bool) -> Void)?
+    var canPromptRecognition: (() -> Bool)?
     var onFailure: ((Error) -> Void)?
     var onLevel: ((Double) -> Void)?
     var onInputStalled: (() -> Void)?
@@ -144,16 +150,22 @@ final class RoomAudio {
     private var epoch = UUID()
     private var inputClock: SpeechInputClock?
     private var echoGuard = PlaybackEchoGuard()
+    private var outputEndedAtMS = -1
+    private(set) var pause = MicrophonePause()
     private var finalizedTranscriptThroughMS = -1
     private let finalizer = SpeechFinalization()
 
     func beginSpeechOutput(text: String) {
         guard let inputClock else { return }
+        pause = MicrophonePause()
         echoGuard.begin(at: inputClock.milliseconds, text: text)
     }
     func updateSpeechOutput(text: String) { echoGuard.update(text: text) }
     func endSpeechOutput() {
-        if let inputClock { echoGuard.end(at: inputClock.milliseconds) }
+        guard let inputClock else { return }
+        pause = MicrophonePause()
+        outputEndedAtMS = inputClock.milliseconds
+        echoGuard.end(at: outputEndedAtMS)
     }
 
     // AVAudioPlayer and AVSpeechSynthesizer don't need a running PCM graph.
@@ -335,7 +347,8 @@ final class RoomAudio {
         guard !capturing, let analyzer, let transcriber, let analyzerFormat else { throw RoomAudioError.input }
         let currentEpoch = UUID(); epoch = currentEpoch
         let clock = SpeechInputClock(sampleRate: Int64(analyzerFormat.sampleRate))
-        inputClock = clock; echoGuard = PlaybackEchoGuard()
+        inputClock = clock; echoGuard = PlaybackEchoGuard(); outputEndedAtMS = -1
+        pause = MicrophonePause()
         finalizedTranscriptThroughMS = -1
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         self.continuation = continuation
@@ -429,9 +442,14 @@ final class RoomAudio {
         guard native.sampleRate > 0, native.channelCount > 0,
               let bridge = AnalyzerInputBridge(source: native, destination: format, continuation: continuation, clock: clock,
                 onLevel: { [weak self] level in
+                    // A delayed main-actor callback from the speaker interval
+                    // must not make "Speak now" appear on a stalled mic.
+                    let capturedThrough = clock.milliseconds
                     Task { @MainActor in
-                        guard let self, self.tapID == currentTap, self.capturing else { return }
+                        guard let self, self.tapID == currentTap, self.capturing,
+                              capturedThrough > self.outputEndedAtMS else { return }
                         self.onLevel?(level)
+                        self.checkForPause(level: level, through: capturedThrough)
                     }
                 }, onFailure: { [weak self] in
                     Task { @MainActor in
@@ -440,10 +458,27 @@ final class RoomAudio {
                     }
                 }) else { throw RoomAudioError.input }
 
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in bridge.feed(buffer) }
+        let frames = AnalyzerInputBridge.tapFrames(for: native.sampleRate)
+        inputNode.installTap(onBus: 0, bufferSize: frames, format: nil) { buffer, _ in bridge.feed(buffer) }
         hasTap = true
         engine.prepare()
         try engine.start()
+    }
+
+    private func checkForPause(level: Double, through ms: Int) {
+        guard canPromptRecognition?() == true else {
+            pause = MicrophonePause()
+            return
+        }
+        guard pause.observe(level: level, through: ms),
+              let analyzer, finalizedTranscriptThroughMS < ms else { return }
+        // Finalize only the quiet interval we observed. Later audio can belong
+        // to a different phrase, even if this task runs a little late.
+        let boundary = CMTime(value: Int64(ms), timescale: 1000)
+        finalizer.requestHint(through: ms) { [weak self] in
+            guard let self, self.capturing, self.canPromptRecognition?() == true else { throw CancellationError() }
+            try await analyzer.finalize(through: boundary)
+        }
     }
 
     private func restartInputIfSilent(format: AVAudioFormat, clock: SpeechInputClock,

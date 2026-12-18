@@ -139,6 +139,12 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         super.init()
         localVoice.delegate = self
         audio.onLevel = { [weak self] level in self?.microphoneLevel(level) }
+        audio.canPromptRecognition = { [weak self] in
+            guard let self else { return false }
+            return self.microphoneActive && !self.speaking && !self.preparingVoice &&
+                !self.state.isBusy && !self.requiresManualSend &&
+                self.ordinaryVoiceTurn && !self.endpoint.speechActive
+        }
         audio.onInputStalled = { [weak self] in self?.receivingMicAudio = false; self?.level = 0 }
         audio.onTranscript = { [weak self] in self?.transcribed($0) }
         audio.onVoiceActivity = { [weak self] active in self?.voiceActivity(active) }
@@ -157,7 +163,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 let clean = ConversationReplyText.plainSpeech(text)
                 guard !clean.isEmpty else { return }
                 self.beginSpeechOutput(id: id, source: (self.responseVoices[id] ?? self.requestedVoice).fallbackSource)
-                self.localVoice.speak(SpeechPace.utterance(clean, voice: self.responseVoices[id] ?? self.requestedVoice))
+                self.localVoice.speak(SpeechPace.utterance(clean, voice: self.responseVoices[id] ?? self.requestedVoice, isReply: true))
             }
         }
         playback.onInterrupted = { [weak self] _ in self?.audio.endSpeechOutput(); self?.speaking = false }
@@ -500,11 +506,13 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
             stopReply()
         }
         if CompanionModel.isStop(span.text) { stopReply(); return }
+        let receivedFinal = span.isFinal
+        let span = ordinaryVoiceTurn ? VoiceTurnEndpoint.spokenRevision(span, in: turnParts) : span
         let firstWords = turnParts.isEmpty
         for (key, old) in turnParts where old.startMS < span.endMS && old.endMS > span.startMS { turnParts.removeValue(forKey: key) }
         turnParts[span.startMS] = span
         partial = turnParts.sorted(by: { $0.key < $1.key }).map(\.value.text).joined(separator: " ")
-        endpoint.transcript(final: span.isFinal, at: ProcessInfo.processInfo.systemUptime, endMS: span.endMS)
+        endpoint.transcript(final: receivedFinal, at: ProcessInfo.processInfo.systemUptime, endMS: span.endMS)
         if firstWords, UIApplication.shared.applicationState == .active {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
         }
@@ -521,14 +529,23 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         scheduleCommit()
     }
 
+    private var ordinaryVoiceTurn: Bool {
+        workerReadback == nil && !awaitingWorkerChoice && workerReady == nil && state.approval == nil
+    }
+
+    private func remainingPause() -> TimeInterval? {
+        endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime,
+                       conversational: ordinaryVoiceTurn && !Addressing.isOnlyWakePhrase(partial), input: audio.pause)
+    }
+
     private func scheduleCommit() {
         guard !submittingVoice, !transferBusy, !requiresManualSend, !turnParts.isEmpty else { return }
         commitTask?.cancel()
-        guard let delay = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
+        guard let delay = remainingPause() else { return }
         commitTask = Task {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, microphoneActive else { return }
-            guard let remaining = endpoint.delay(for: partial, at: ProcessInfo.processInfo.systemUptime) else { return }
+            guard let remaining = remainingPause() else { return }
             if remaining > 0.02 { scheduleCommit(); return }
             await submitVoiceTurn(finalize: true)
         }
@@ -575,6 +592,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
         // An ordinary final correction can update the words without restarting the turn.
         if transferBusy { reschedule = true; return }
         if finalize && (endpoint.speechActive || endpoint.speechBeginnings != speechBeginnings ||
+                        (ordinaryVoiceTurn && audio.pause.waitingForWords(after: through)) ||
                         turnParts.values.contains(where: { $0.endMS > through + 100 })) {
             reschedule = true
             return
@@ -747,7 +765,11 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                     guard player.play() else { throw APIError(status: 0, code: "audio_playback") }
                     playedPart = true
                     beginSpeechOutput(id: id)
-                    while player.isPlaying, !Task.isCancelled { try await Task.sleep(for: .milliseconds(80)) }
+                    while player.isPlaying, !Task.isCancelled {
+                        // Stay responsive at the end without busy-polling a long reply.
+                        let remaining = (player.duration - player.currentTime) / Double(pace.playbackRate)
+                        try await Task.sleep(for: .seconds(min(0.1, max(0.015, remaining))))
+                    }
                 }
                 guard !Task.isCancelled, currentEpoch == epoch else { return }
                 if !playedPart { voiceRecovery.cancel(id) }
@@ -764,7 +786,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                 if !playedPart, !(error is CancellationError) {
                     do {
                         try audio.prepareStandaloneOutput(microphoneActive: microphoneActive)
-                        let utterance = SpeechPace.utterance(text, voice: selectedVoice)
+                        let utterance = SpeechPace.utterance(text, voice: selectedVoice, isReply: true)
                         beginSpeechOutput(id: id, source: selectedVoice.fallbackSource)
                         localVoice.speak(utterance)
                         return
@@ -909,7 +931,7 @@ final class ConversationModel: NSObject, AVSpeechSynthesizerDelegate {
                         try audio.prepareStandaloneOutput(microphoneActive: microphoneActive)
                         let reply = ConversationReplyText.plainSpeech(state.messages[index].text)
                         audio.beginSpeechOutput(text:reply); speaking = true; speechSource = "iPhone voice · private"
-                        localVoice.speak(SpeechPace.utterance(reply,voice:CompanionVoice.selected()))
+                        localVoice.speak(SpeechPace.utterance(reply, voice: .selected(), isReply: true))
                     }
                 }
             } catch {

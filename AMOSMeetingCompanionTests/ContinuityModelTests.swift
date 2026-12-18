@@ -2,6 +2,67 @@ import XCTest
 @testable import AMOSMeetingCompanion
 
 final class ContinuityModelTests: XCTestCase {
+    @MainActor func testBothReadsStartAfterTheFeedAndBlockInputUntilBothPass() async throws {
+        let f = ContinuityFixture(), directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { ContinuityHTTPRegistry.shared.remove(f.host); try? FileManager.default.removeItem(at: directory) }
+        let started = expectation(description: "Both reads start before either completes")
+        started.expectedFulfillmentCount = 2
+        let api = f.client { request in
+            switch request.url!.path {
+            case "/api/v1/continuity/identity": return .init(data: f.identity)
+            case "/api/v1/continuity/events": return .init(data: f.page([]))
+            case "/api/v1/worker-decisions", "/api/v1/continuity/jobs":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-AMOS-Tenant"), f.tenant.uuidString.lowercased())
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-AMOS-User"), f.user.uuidString.lowercased())
+                started.fulfill()
+                return .init(data: f.json(["decisions": [], "jobs": []]), delay: 0.3, beforeDelivery: {
+                    let requests = ContinuityHTTPRegistry.shared.requests(f.host)
+                    XCTAssertEqual(Set(requests.map { $0.url!.lastPathComponent }),
+                                   ["identity", "events", "worker-decisions", "jobs"])
+                })
+            default: return .init(status: 404, data: Data())
+            }
+        }
+        let model = ContinuityModel(api: api, token: { _ in "fixture" }, store: try ContinuityStore(directory: directory),
+                                    preferences: UserDefaults(suiteName: UUID().uuidString)!, monitorNetwork: false, deviceID: f.device)
+        model.configure(account: f.account)
+        model.setEnabled(true)
+        await fulfillment(of: [started], timeout: 3)
+        XCTAssertFalse(model.canInput)
+        XCTAssertTrue(model.syncing)
+        await model.refresh()
+        XCTAssertTrue(model.canInput)
+        let paths = ContinuityHTTPRegistry.shared.requests(f.host).map { $0.url!.lastPathComponent }
+        XCTAssertEqual(Array(paths.prefix(2)), ["identity", "events"])
+        XCTAssertEqual(Set(paths.dropFirst(2)), ["worker-decisions", "jobs"])
+        model.configure(account: nil)
+    }
+
+    @MainActor func testConcurrentSyncPrioritizesRevocationOverATransientFailure() async throws {
+        let f = ContinuityFixture(), directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { ContinuityHTTPRegistry.shared.remove(f.host); try? FileManager.default.removeItem(at: directory) }
+        let store = try ContinuityStore(directory: directory)
+        let model = ContinuityModel(api: f.client(), token: { _ in "fixture" }, store: store,
+                                    preferences: UserDefaults(suiteName: UUID().uuidString)!, monitorNetwork: false, deviceID: f.device)
+        model.configure(account: f.account)
+        model.setEnabled(true)
+        await model.refresh()
+        XCTAssertTrue(model.ready)
+        ContinuityHTTPRegistry.shared.set(f.host) { request in
+            switch request.url!.path {
+            case "/api/v1/continuity/events": return .init(data: f.page([]))
+            case "/api/v1/worker-decisions": return .init(status: 503, data: Data())
+            case "/api/v1/continuity/jobs": return .init(status: 403, data: Data(), delay: 0.05)
+            default: return .init(status: 404, data: Data())
+            }
+        }
+        let allowed = await model.authorizeInput()
+        XCTAssertFalse(allowed)
+        XCTAssertTrue(model.unavailable)
+        XCTAssertFalse(model.canInput)
+        model.configure(account: nil)
+    }
+
     @MainActor func testOAuthDefaultRequiresVerifiedIdentityAndRespectsExplicitOptOut() async throws {
         let fixture = ContinuityFixture(), directory = URL.temporaryDirectory.appending(path:UUID().uuidString)
         defer { ContinuityHTTPRegistry.shared.remove(fixture.host); try? FileManager.default.removeItem(at:directory) }

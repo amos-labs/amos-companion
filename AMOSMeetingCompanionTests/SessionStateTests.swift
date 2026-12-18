@@ -27,6 +27,22 @@ final class SessionStateTests: XCTestCase {
         XCTAssertEqual(gain.process([0.1, -0.1]), [0.2, -0.2])
         XCTAssertEqual(gain.process([0, 0]), [0, 0])
     }
+    func testGainRampsAcrossPacketsWithoutClippingOrLosingASample() {
+        var gain = PCMVoiceGain()
+        let vowel = [Float](repeating: 0.2, count: 2400)
+        let before = gain.process(vowel)
+        var louder = vowel
+        louder[90] = -1
+        let during = gain.process(louder)
+        let after = gain.process(vowel)
+        XCTAssertEqual(during.count, louder.count)
+        XCTAssertEqual(before[2399], during[0], accuracy: 0.003)
+        XCTAssertEqual(during[90], -0.92, accuracy: 0.0001)
+        XCTAssertEqual(during[2399], after[0], accuracy: 0.0001)
+        XCTAssertGreaterThan(after[2399], after[0])
+        XCTAssertTrue((during + after).allSatisfy { abs($0) <= 0.92 })
+    }
+
     func testVoiceBoostPreservesPeakHeadroomAndRecoversGradually() {
         var gain = PCMVoiceGain()
         let loud = gain.process([1, -1, 0.5])
