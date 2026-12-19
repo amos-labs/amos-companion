@@ -20,8 +20,24 @@ struct SpeechPace: Equatable {
     }
     var playbackRate: Float { Float(rawValue) }
 
-    @MainActor static func utterance(_ text: String, voice: CompanionVoice = .selected()) -> AVSpeechUtterance {
-        let utterance = AVSpeechUtterance(string: text)
+    /// Apply pronunciation to fallback speech only. Match standalone words,
+    /// never a path, address or identifier. The visible transcript is unchanged.
+    static func phoneticReply(_ text: String) -> NSAttributedString {
+        let reply = NSMutableAttributedString(string: text)
+        let pattern = #"(?i)(?<![\w@/.-])device(s|['’]s)?(?![\w@/-]|\.\w)"#
+        if let words = try? NSRegularExpression(pattern: pattern) {
+            let ipa = NSAttributedString.Key(rawValue: AVSpeechSynthesisIPANotationAttribute)
+            for match in words.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                let pluralOrPossessive = match.range(at: 1).location != NSNotFound
+                reply.addAttribute(ipa, value: pluralOrPossessive ? "dɪˈvaɪsɪz" : "dɪˈvaɪs", range: match.range)
+            }
+        }
+        return reply
+    }
+
+    @MainActor static func utterance(_ text: String, voice: CompanionVoice = .selected(),
+                                     isReply: Bool = false) -> AVSpeechUtterance {
+        let utterance = isReply ? AVSpeechUtterance(attributedString: phoneticReply(text)) : AVSpeechUtterance(string: text)
         let installed = AVSpeechSynthesisVoice.speechVoices().filter {
             $0.language == voice.language && !$0.voiceTraits.contains(.isPersonalVoice) &&
             !$0.voiceTraits.contains(.isNoveltyVoice)

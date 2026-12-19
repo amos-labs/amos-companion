@@ -1,8 +1,18 @@
 # AMOS Companion
 
-Private app source repository: https://github.com/amos-labs/amos-companion. The backend lives in `amos-labs/amos-managed-platform`. Signed archives and TestFlight builds are distributed separately; generated build artifacts and signing credentials are not committed.
+This [private repository](https://github.com/amos-labs/amos-companion) contains the iPhone source. The [platform repository](https://github.com/amos-labs/amos-managed-platform) contains the backend. Keep signed builds and signing credentials out of Git.
 
-Native iPhone app for iOS 26 and later. Development version 0.4.0 (32) targets https://app.amoslabs.com.
+Native iPhone app for iOS 26 and later. Version **0.4.0 (34)** uses [the AMOS platform](https://app.amoslabs.com).
+
+## Build 34 · Voice conversations
+
+A complete question can send sooner after a pause. An unfinished phrase still has time to continue. After a spoken reply, **Speak now** returns once the microphone delivers fresh audio and the echo guard clears. A reply can still appear as text when audio playback fails.
+
+To hear Ryan, open **Conversation** and tap the speaker icon. Turn on **Spoken replies**, choose **Ryan** for the next reply and set **Speaking speed** to **Natural · 1×**. In a private conversation, the server voice picker is hidden. Check the label under **Speaking** to distinguish the AMOS voice from the iPhone fallback.
+
+- [Build 34 source](https://github.com/amos-labs/amos-companion/commit/e1233629d4de7daafac3a770eedb25c7c1a3667b) passed [190 hosted tests](https://github.com/amos-labs/amos-companion/actions/runs/50512288031).
+- See the [two-phone demo](DEMO_RUNBOOK.md) for a short test and the [voice handoff](docs/VOICE_SERVICE_HANDOFF.md) for timing, recognition and playback details.
+- [Platform PR #1403](https://github.com/amos-labs/amos-managed-platform/pull/1403) contains the Companion speech settings and the separate Ryan gateway release. When activated, the gateway will change Ryan only for requests that opt in to the Companion speech profile.
 
 ## Build 32 · Conversation and microphone
 

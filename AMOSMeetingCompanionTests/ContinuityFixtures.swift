@@ -5,6 +5,7 @@ struct ContinuityHTTPReply {
     var status = 200
     var data: Data
     var delay: TimeInterval = 0
+    var beforeDelivery: (@Sendable () -> Void)?
     var headers: [String: String] = [:]
 }
 final class ContinuityHTTPRegistry: @unchecked Sendable {
@@ -41,6 +42,7 @@ final class ContinuityTestProtocol: URLProtocol, @unchecked Sendable {
         let reply = ContinuityHTTPRegistry.shared.receive(request)
         DispatchQueue.global().asyncAfter(deadline:.now()+reply.delay) { [self] in
             lock.lock(); let cancelled = stopped; lock.unlock(); guard !cancelled else { return }
+            reply.beforeDelivery?()
             let response = HTTPURLResponse(url:request.url!,statusCode:reply.status,httpVersion:"HTTP/1.1",headerFields:reply.headers.merging(["Content-Type":"application/json"]) { current, _ in current })!
             client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
             client?.urlProtocol(self,didLoad:reply.data); client?.urlProtocolDidFinishLoading(self)

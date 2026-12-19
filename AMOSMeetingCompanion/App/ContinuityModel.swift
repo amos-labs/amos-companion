@@ -178,6 +178,16 @@ final class ContinuityModel {
         guard epoch == expected, !unavailable, !Task.isCancelled else { throw CancellationError() }
         return value
     }
+    // An access denial must take precedence over a transient error on the
+    // other request. Keep other failures until both reads have been checked.
+    private nonisolated static func checkedRead<Value: Sendable>(
+        _ read: @Sendable () async throws -> Value
+    ) async throws -> Result<Value, Error> {
+        do { return .success(try await read()) }
+        catch let denial as APIError where [401, 403].contains(denial.status) { throw denial }
+        catch { return .failure(error) }
+    }
+
     private func performRefresh(epoch expected: UUID) async {
         guard let account else { return }; syncing = true
         defer { if epoch == expected { syncing = false } }
@@ -214,8 +224,18 @@ final class ContinuityModel {
                 try store.acknowledge(id,scope:scope)
                 pendingDeletes = try store.pendingCount(scope)
             }
-            let decisions = try await api.workerDecisions(account,company:scope.conversation,token:bearer(expected))
-            let reports = try await api.continuityJobs(scope:scope,token:bearer(expected))
+            // These two reads are independent. Keep both behind the deletion
+            // drain and require both before authorizing a new voice or text turn.
+            let accessToken = try await bearer(expected)
+            guard epoch == expected, !Task.isCancelled else { return }
+            async let inbox = Self.checkedRead { [api] in
+                try await api.workerDecisions(account, company: scope.conversation, token: accessToken)
+            }
+            async let work = Self.checkedRead { [api] in
+                try await api.continuityJobs(scope: scope, token: accessToken)
+            }
+            let (inboxResult, workResult) = try await (inbox, work)
+            let decisions = try inboxResult.get(), reports = try workResult.get()
             guard epoch == expected, !Task.isCancelled else { return }
             self.decisions = decisions; jobs = reports; rows = try store.rows(scope,limit:pageLimit)
             if !hasLoadedDraft { draft = try store.draft(scope); hasLoadedDraft = true }
