@@ -1,3 +1,21 @@
+# AMOS Companion · Build 34 voice test
+
+Start with one iPhone on iOS 26 or later, signed into an AMOS workspace with Conversation enabled. Use the local **0.4.0 (34)** install or check the build in TestFlight once it is available. The changes to how quickly the app sends and listens can be tested before the [platform update](https://github.com/amos-labs/amos-managed-platform/pull/1403). The new Ryan delivery requires separate activation on the voice server.
+
+1. Open **Conversation** and tap the speaker icon. Turn on **Spoken replies**, set **Voice for next reply** to **Ryan**, and set **Speaking speed** to **Natural · 1×**. The server voice picker is hidden in private conversations.
+2. Select **Tap to speak**. Allow microphone and speech recognition access if requested. Wait for **Speak now**, then ask “Which device should I use?” Expect **Hearing you**, one question in the transcript, then one reply.
+3. Stay quiet during the answer. Confirm it ends cleanly, with no invented laughter or missing words. Check for **AMOS voice · Ryan** during speech. **iPhone voice · fallback** means the phone spoke the reply. Neither voice should appear as a new message from you.
+4. As soon as **Speak now** returns, ask “What about the other device?” Then try “Could you help me with the…”, pause for a second and finish “proposal for Friday?” Check that the pause stays inside one request.
+5. Type a question. Hide the keyboard and check that your draft survives. Send it, scroll up during a longer answer, then select **Latest** to catch up.
+
+## Two phones
+
+Use separate accounts with Conversation enabled. A TestFlight invitation gives access to the app, and each tester needs their own AMOS sign-in. Choose a different voice on the second phone. Keep them out of earshot, or use headphones. Ask for a long answer on one phone and a short one on the other at the same time. Swap roles and repeat. Check that both hear a complete reply to their own question and that the microphone is ready for a follow-up.
+
+For a problem, record the app build, iOS version, microphone route, voice label and speed. Note whether the delay happened before sending or after playback, and whether text arrived. Use only sample data. Remove private messages and credentials from feedback screenshots. The [voice handoff](docs/VOICE_SERVICE_HANDOFF.md) explains the test limits.
+
+---
+
 # Multi-user voice and source labels — build 0.3.0 (22)
 
 1. Use two signed-in iPhones in companies where Conversation is enabled. Select Natural · 1× and George on one, Bella on the other. Ask for a long reply on the first and a short reply on the second while the first is speaking. Both should receive complete audible replies without repeating the question. A bounded wait under load is allowed.
